@@ -1,0 +1,248 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useEditorStore } from '../../store/useEditorStore'
+import { LocalComfyJobType } from '../../types/scene'
+import { freeComfyUIMemory } from '../../utils/comfyUIClient'
+import { computeObjectDimensions } from '../../utils/sceneRegistry'
+
+function formatComfyJobType(t: LocalComfyJobType | null): string {
+  switch (t) {
+    case 'comfy-2d':
+      return '2D Image (Z-Image-Turbo)'
+    case 'comfy-3d':
+      return 'Image → 3D (Trellis 2)'
+    case 'comfy-refine':
+      return 'Refine (Hi3D v1.0)'
+    case 'comfy-rig':
+      return 'Rigging (MIA)'
+    case 'comfy-anim':
+      return 'Animation (HY-Motion)'
+    default:
+      return 'Idle'
+  }
+}
+
+export const StatusBar: React.FC = () => {
+  const selectedIds = useEditorStore((s) => s.selectedIds)
+  const nodes = useEditorStore((s) => s.nodes)
+  const totalTriangles = useEditorStore((s) => s.totalTriangles)
+  const mcpStatus = useEditorStore((s) => s.mcpStatus)
+  const setSettingsModalOpen = useEditorStore((s) => s.setSettingsModalOpen)
+  const settings = useEditorStore((s) => s.settings)
+  const activeLocalGpuJob = useEditorStore((s) => s.activeLocalGpuJob)
+  const lastLocalComfyJobType = useEditorStore((s) => s.lastLocalComfyJobType)
+  const setLastLocalComfyJobType = useEditorStore((s) => s.setLastLocalComfyJobType)
+
+  const [dims, setDims] = useState<[number, number, number]>([0, 0, 0])
+  const [vramUsedGb, setVramUsedGb] = useState<number | null>(null)
+  const [vramTotalGb, setVramTotalGb] = useState<number | null>(null)
+  const [popoverOpen, setPopoverOpen] = useState(false)
+  const [clearingVram, setClearingVram] = useState(false)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+
+  const primaryId = selectedIds[0] ?? null
+  const primaryNode = primaryId ? nodes[primaryId] : null
+
+  useEffect(() => {
+    if (!primaryId) {
+      setDims([0, 0, 0])
+      return
+    }
+    const timer = requestAnimationFrame(() => {
+      setDims(computeObjectDimensions(primaryId))
+    })
+    return () => cancelAnimationFrame(timer)
+  }, [primaryId, nodes])
+
+  const pollVram = useCallback(async () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+
+    const api = window.promptrig3d ?? window.forge3d
+    let gotVram = false
+
+    if (api?.getSystemResources) {
+      try {
+        const res = await api.getSystemResources()
+        if (res.gpu) {
+          setVramUsedGb(res.gpu.vramUsedGb)
+          setVramTotalGb(res.gpu.vramTotalGb)
+          gotVram = true
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    if (!gotVram) {
+      try {
+        const base = (settings.comfyuiUrl || 'http://127.0.0.1:8188').replace(/\/+$/, '')
+        const res = await fetch(`${base}/system_stats`, { signal: AbortSignal.timeout(2000) })
+        if (res.ok) {
+          const json = (await res.json()) as {
+            devices?: Array<{ vram_total?: number; vram_free?: number }>
+          }
+          const dev = json.devices?.[0]
+          if (dev?.vram_total) {
+            const total = dev.vram_total / 1024 ** 3
+            const used = (dev.vram_total - (dev.vram_free ?? dev.vram_total)) / 1024 ** 3
+            setVramTotalGb(Math.round(total * 10) / 10)
+            setVramUsedGb(Math.max(0, Math.round(used * 10) / 10))
+          }
+        }
+      } catch {
+        // ComfyUI offline
+      }
+    }
+  }, [settings.comfyuiUrl])
+
+  useEffect(() => {
+    void pollVram()
+    const timer = setInterval(() => {
+      void pollVram()
+    }, 4000)
+    return () => clearInterval(timer)
+  }, [pollVram])
+
+  useEffect(() => {
+    if (!popoverOpen) return
+    const handleOutside = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setPopoverOpen(false)
+      }
+    }
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPopoverOpen(false)
+    }
+    document.addEventListener('mousedown', handleOutside)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [popoverOpen])
+
+  const handleClearVramNow = async () => {
+    if (activeLocalGpuJob || clearingVram) return
+    setClearingVram(true)
+    try {
+      await freeComfyUIMemory(settings.comfyuiUrl)
+      setLastLocalComfyJobType(null)
+      await pollVram()
+    } finally {
+      setClearingVram(false)
+    }
+  }
+
+  const vramPercent =
+    vramUsedGb !== null && vramTotalGb && vramTotalGb > 0
+      ? Math.round((vramUsedGb / vramTotalGb) * 100)
+      : null
+  const isHighVram = vramPercent !== null && vramPercent > 85
+  const vramText =
+    vramUsedGb !== null && vramTotalGb !== null
+      ? `VRAM: ${vramUsedGb.toFixed(1)} / ${vramTotalGb.toFixed(1)} GB`
+      : 'VRAM: —'
+
+  let modelStatusText = 'Local GPU ready'
+  let dotClass = 'bg-emerald-400 shadow-[0_0_5px_#34d399]'
+
+  if (activeLocalGpuJob) {
+    modelStatusText = `Working: ${activeLocalGpuJob.label}`
+    dotClass = 'bg-sky-400 animate-pulse shadow-[0_0_6px_#38bdf8]'
+  } else if (lastLocalComfyJobType) {
+    modelStatusText = `ComfyUI: ${formatComfyJobType(lastLocalComfyJobType)}`
+    dotClass = isHighVram ? 'bg-amber-400 shadow-[0_0_6px_#fbbf24]' : 'bg-amber-400'
+  } else if (isHighVram) {
+    dotClass = 'bg-orange-400 shadow-[0_0_6px_#fb923c]'
+  }
+
+  return (
+    <footer className="h-6 bg-slate-950 border-t border-slate-800 px-3 flex items-center justify-between text-[11px] text-slate-400 shrink-0">
+      <div className="flex items-center gap-4 min-w-0">
+        <div className="flex items-center gap-1.5 truncate">
+          <span className="text-slate-500">Selected:</span>
+          {primaryNode ? (
+            <span className="text-slate-200 font-medium truncate">
+              {primaryNode.name} (H: {Math.round(dims[1] * 100)} cm · W: {Math.round(dims[0] * 100)} cm · D: {Math.round(dims[2] * 100)} cm)
+            </span>
+          ) : (
+            <span className="text-slate-500">None</span>
+          )}
+        </div>
+
+        <div className="h-3 w-px bg-slate-800 shrink-0" />
+
+        <div className="shrink-0">
+          <span className="text-slate-500">Triangles: </span>
+          <span className="text-slate-200 font-mono">{totalTriangles.toLocaleString('en-US')} tris</span>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3 shrink-0">
+        <div ref={popoverRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setPopoverOpen((v) => !v)}
+            className={`flex items-center gap-1.5 px-2 py-0.5 rounded border transition ${
+              isHighVram
+                ? 'border-orange-700/60 bg-orange-950/30 text-orange-200'
+                : 'border-slate-800 bg-slate-900/70 hover:border-slate-700 text-slate-300'
+            }`}
+            title="Click for local GPU VRAM details and cleanup"
+          >
+            <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+            <span className="truncate max-w-[290px]">
+              {vramText} · {modelStatusText}
+            </span>
+          </button>
+
+          {popoverOpen && (
+            <div className="absolute right-0 bottom-full mb-1.5 w-72 z-50 bg-slate-950 border border-slate-700 rounded-lg shadow-2xl p-2.5 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                <span className="font-semibold text-slate-200">Local GPU / VRAM Status</span>
+                <span className="font-mono text-[10px] text-slate-300">
+                  {vramText}
+                  {vramPercent !== null ? ` (${vramPercent}%)` : ''}
+                </span>
+              </div>
+
+              <div className="space-y-0.5">
+                <div className="text-[10px] font-medium text-slate-400">ComfyUI status:</div>
+                <div className="text-[10px] text-slate-200 bg-slate-900/80 px-2 py-1 rounded">
+                  {activeLocalGpuJob
+                    ? `Running now: ${activeLocalGpuJob.label}`
+                    : `Last loaded: ${formatComfyJobType(lastLocalComfyJobType)}`}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={Boolean(activeLocalGpuJob) || clearingVram}
+                onClick={() => void handleClearVramNow()}
+                className="w-full py-1.5 px-2.5 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-700/60 text-[10px] font-medium disabled:opacity-40 transition"
+              >
+                {clearingVram ? 'Clearing VRAM...' : 'Clear VRAM now'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <button
+          onClick={() => setSettingsModalOpen(true)}
+          className="flex items-center gap-1.5 hover:text-slate-200 transition"
+          title="Open Local Studio Settings & MCP Server"
+        >
+          <span
+            className={`w-2 h-2 rounded-full ${
+              mcpStatus.running ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-slate-600'
+            }`}
+          />
+          <span>
+            {mcpStatus.running
+              ? `MCP: Active (${mcpStatus.host}:${mcpStatus.port})`
+              : 'MCP: Off'}
+          </span>
+        </button>
+      </div>
+    </footer>
+  )
+}

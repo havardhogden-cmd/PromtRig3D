@@ -1,0 +1,187 @@
+import React, { useEffect, useState } from 'react'
+import { Download, X } from 'lucide-react'
+import { useEditorStore } from '../../store/useEditorStore'
+import { exportSceneToArrayBuffer } from '../../utils/exportUtils'
+
+export const ExportModal: React.FC = () => {
+  const open = useEditorStore((s) => s.exportModalOpen)
+  const defaultFormat = useEditorStore((s) => s.exportDefaultFormat)
+  const setOpen = useEditorStore((s) => s.setExportModalOpen)
+  const nodes = useEditorStore((s) => s.nodes)
+  const rootIds = useEditorStore((s) => s.rootIds)
+  const selectedIds = useEditorStore((s) => s.selectedIds)
+  const addChatMessage = useEditorStore((s) => s.addChatMessage)
+
+  const [format, setFormat] = useState<'glb' | 'fbx' | 'obj'>(defaultFormat)
+  const [pivotBottomCenter, setPivotBottomCenter] = useState(true)
+  const [selectedOnly, setSelectedOnly] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (open) {
+      setFormat(defaultFormat)
+    }
+  }, [open, defaultFormat])
+
+  if (!open) return null
+
+  const defaultName =
+    selectedOnly && selectedIds[0] && nodes[selectedIds[0]]
+      ? nodes[selectedIds[0]].name
+      : rootIds[0] && nodes[rootIds[0]]
+      ? nodes[rootIds[0]].name
+      : 'promptrig3d_model'
+
+  const handleExport = async () => {
+    setExporting(true)
+    setError(null)
+    try {
+      const buffer = await exportSceneToArrayBuffer(nodes, rootIds, selectedIds, {
+        format,
+        pivotBottomCenter,
+        selectedOnly
+      })
+
+      if (window.forge3d) {
+        const res = await window.forge3d.exportBinaryFile(buffer, defaultName, format)
+        if (res.error) {
+          setError(res.error)
+        } else if (!res.canceled) {
+          addChatMessage({
+            role: 'system',
+            content: `Exported model to: ${res.filePath}`
+          })
+          setOpen(false)
+        }
+      } else {
+        const blob = new Blob([buffer], {
+          type: format === 'glb' ? 'model/gltf-binary' : 'text/plain'
+        })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `${defaultName}.${format}`
+        a.click()
+        URL.revokeObjectURL(url)
+        setOpen(false)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-100">Export 3D Model</h2>
+          <button
+            onClick={() => setOpen(false)}
+            className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-4 text-xs">
+          <div className="space-y-1.5">
+            <label className="block font-medium text-slate-300">Export Format</label>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                onClick={() => setFormat('glb')}
+                className={`py-2 px-2.5 rounded border text-left transition ${
+                  format === 'glb'
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="font-semibold">.GLB</div>
+                <div className="text-[10px] text-slate-400">Binary glTF</div>
+              </button>
+              <button
+                onClick={() => setFormat('fbx')}
+                className={`py-2 px-2.5 rounded border text-left transition ${
+                  format === 'fbx'
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="font-semibold">.FBX</div>
+                <div className="text-[10px] text-slate-400">Blender / Unity</div>
+              </button>
+              <button
+                onClick={() => setFormat('obj')}
+                className={`py-2 px-2.5 rounded border text-left transition ${
+                  format === 'obj'
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="font-semibold">.OBJ (Quads)</div>
+                <div className="text-[10px] text-slate-400">Blender (Quads)</div>
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 bg-slate-950/60 p-3 rounded-lg border border-slate-800">
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pivotBottomCenter}
+                onChange={(e) => setPivotBottomCenter(e.target.checked)}
+                className="mt-0.5 rounded border-slate-700 bg-slate-900 text-sky-500"
+              />
+              <div>
+                <div className="text-slate-200 font-medium">
+                  Set pivot point to bottom-center (0, 0, 0)
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Places the bottom of the model exactly at the origin before export (ideal for game engines).
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selectedOnly}
+                disabled={selectedIds.length === 0}
+                onChange={(e) => setSelectedOnly(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-900 text-sky-500 disabled:opacity-40"
+              />
+              <span className={selectedIds.length === 0 ? 'text-slate-500' : 'text-slate-200'}>
+                Export selected object only ({selectedIds.length} selected)
+              </span>
+            </label>
+          </div>
+
+          {error && (
+            <div className="p-2 rounded bg-rose-950/60 border border-rose-800 text-rose-300 text-[11px]">
+              {error}
+            </div>
+          )}
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-800 bg-slate-950/60 flex justify-end gap-2">
+          <button
+            onClick={() => setOpen(false)}
+            className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={handleExport}
+            disabled={exporting || rootIds.length === 0}
+            className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-medium text-white transition"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exporting ? 'Exporting...' : `Export .${format.toUpperCase()}`}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

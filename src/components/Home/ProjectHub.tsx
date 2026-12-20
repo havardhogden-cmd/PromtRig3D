@@ -1,0 +1,435 @@
+import React, { useRef, useState } from 'react'
+import {
+  Box,
+  Clock,
+  Edit3,
+  FolderOpen,
+  Image,
+  ImagePlus,
+  Plus,
+  Settings,
+  Trash2
+} from 'lucide-react'
+import { useEditorStore } from '../../store/useEditorStore'
+import { getStepBadgeLabel, parseProjectFileJson } from '../../utils/projectManager'
+
+export const ProjectHub: React.FC = () => {
+  const localEngineHealth = useEditorStore((s) => s.localEngineHealth)
+  const recentProjects = useEditorStore((s) => s.recentProjects)
+  const createNewProject = useEditorStore((s) => s.createNewProject)
+  const openProjectById = useEditorStore((s) => s.openProjectById)
+  const openProjectObject = useEditorStore((s) => s.openProjectObject)
+  const deleteProjectFromHub = useEditorStore((s) => s.deleteProjectFromHub)
+  const renameProjectInHub = useEditorStore((s) => s.renameProjectInHub)
+  const setSettingsModalOpen = useEditorStore((s) => s.setSettingsModalOpen)
+  const openSettingsForProvider = useEditorStore((s) => s.openSettingsForProvider)
+
+  const [projectName, setProjectName] = useState('New 3D Project')
+  const [hubError, setHubError] = useState<string | null>(null)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const handleImportImageStart = (file: File) => {
+    if (!file.type.startsWith('image/')) return
+    const reader = new FileReader()
+    reader.onload = async () => {
+      if (typeof reader.result === 'string') {
+        const api = window.promptrig3d ?? window.forge3d
+        if (!api?.chooseProjectFolder) {
+          setHubError('Run inside the desktop app to choose a project folder.')
+          return
+        }
+        const chosen = await api.chooseProjectFolder(projectName || 'New_3D_Project')
+        if (chosen.canceled || !chosen.folderPath) return
+        setHubError(null)
+        createNewProject({
+          name: projectName,
+          projectFolder: chosen.folderPath,
+          startStage: 'concept_2d',
+          initialImage: reader.result
+        })
+      }
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const handleOpenProjectFile = async () => {
+    setHubError(null)
+    if (window.forge3d) {
+      const res = await window.forge3d.openProject()
+      if (res.canceled) return
+      if (res.content) {
+        const parsed = parseProjectFileJson(res.content)
+        if (!parsed.project) {
+          setHubError(parsed.error || 'Invalid project file.')
+          return
+        }
+        openProjectObject(parsed.project)
+        return
+      }
+    }
+    fileInputRef.current?.click()
+  }
+
+  const engineBadges = [
+    {
+      label: 'ComfyUI',
+      ok: localEngineHealth.comfyui === 'online',
+      tab: 'local3d' as const
+    },
+    {
+      label: 'Effigy',
+      ok: localEngineHealth.effigy === 'online',
+      tab: 'local3d' as const
+    }
+  ]
+
+  return (
+    <div className="w-screen h-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f) handleImportImageStart(f)
+          e.target.value = ''
+        }}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".prig.json,.json"
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0]
+          if (!f) return
+          const text = await f.text()
+          const parsed = parseProjectFileJson(text)
+          if (!parsed.project) {
+            setHubError(parsed.error || 'Invalid project file.')
+          } else {
+            openProjectObject(parsed.project)
+          }
+          e.target.value = ''
+        }}
+      />
+
+      {/* Top Bar */}
+      <header className="h-12 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5">
+          <div className="w-7 h-7 rounded bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center text-white font-bold text-xs shadow">
+            PR
+          </div>
+          <div>
+            <div className="font-semibold text-sm text-slate-100 leading-tight">PromptRig3D</div>
+            <div className="text-[10px] text-slate-400">AI 3D Asset Studio</div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="hidden md:flex items-center gap-1.5 bg-slate-950/80 border border-slate-800 rounded-md px-2 py-1">
+            {engineBadges.map((b) => (
+              <button
+                key={b.label}
+                type="button"
+                onClick={() => openSettingsForProvider(b.tab)}
+                title={`Configure ${b.label}`}
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-slate-800 text-[10px] text-slate-300 transition"
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    b.ok ? 'bg-emerald-400' : 'bg-slate-600'
+                  }`}
+                />
+                <span>{b.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSettingsModalOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>Settings</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 overflow-y-auto p-6">
+        <div className="max-w-5xl mx-auto space-y-8">
+          {/* New Project Section */}
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h1 className="text-lg font-semibold text-slate-100">New Project</h1>
+                <p className="text-xs text-slate-400">
+                  Choose a project name and how to start your workflow.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-400 shrink-0">Project name:</label>
+                <input
+                  type="text"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  placeholder="New 3D Project"
+                  className="w-56 bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+            </div>
+
+            {hubError && (
+              <div className="p-2.5 rounded bg-rose-950/60 border border-rose-800/60 text-rose-200 text-xs">
+                {hubError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <button
+                type="button"
+                onClick={async () => {
+                  const api = window.promptrig3d ?? window.forge3d
+                  if (!api?.chooseProjectFolder) {
+                    setHubError('Run inside the desktop app to choose a project folder.')
+                    return
+                  }
+                  const chosen = await api.chooseProjectFolder(projectName || 'New_3D_Project')
+                  if (chosen.canceled || !chosen.folderPath) return
+                  setHubError(null)
+                  createNewProject({
+                    name: projectName,
+                    projectFolder: chosen.folderPath,
+                    startStage: 'concept_2d'
+                  })
+                }}
+                className="text-left p-4 rounded-xl bg-slate-900 border border-slate-800 hover:border-sky-500/70 hover:bg-slate-900/90 transition space-y-2 group"
+              >
+                <div className="w-9 h-9 rounded-lg bg-sky-600/20 border border-sky-500/40 flex items-center justify-center text-sky-400 group-hover:bg-sky-600/30">
+                  <Image className="w-4 h-4" />
+                </div>
+                <div className="text-sm font-semibold text-slate-100">Start with 2D Concept</div>
+                <div className="text-[11px] text-slate-400">
+                  Choose a project folder on disk and start at Step 1 (2D generation).
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const api = window.promptrig3d ?? window.forge3d
+                  if (!api?.chooseProjectFolder) {
+                    setHubError('Run inside the desktop app to choose a project folder.')
+                    return
+                  }
+                  const chosen = await api.chooseProjectFolder(projectName || 'New_3D_Project')
+                  if (chosen.canceled || !chosen.folderPath) return
+                  setHubError(null)
+                  createNewProject({
+                    name: projectName,
+                    projectFolder: chosen.folderPath,
+                    startStage: 'mesh_3d'
+                  })
+                }}
+                className="text-left p-4 rounded-xl bg-slate-900 border border-slate-800 hover:border-indigo-500/70 hover:bg-slate-900/90 transition space-y-2 group"
+              >
+                <div className="w-9 h-9 rounded-lg bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 group-hover:bg-indigo-600/30">
+                  <Box className="w-4 h-4" />
+                </div>
+                <div className="text-sm font-semibold text-slate-100">Start at 3D Mesh</div>
+                <div className="text-[11px] text-slate-400">
+                  Choose a project folder on disk and open Step 2 (Trellis 2 + Hi3D v1.0).
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                className="text-left p-4 rounded-xl bg-slate-900 border border-slate-800 hover:border-emerald-500/70 hover:bg-slate-900/90 transition space-y-2 group"
+              >
+                <div className="w-9 h-9 rounded-lg bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 group-hover:bg-emerald-600/30">
+                  <ImagePlus className="w-4 h-4" />
+                </div>
+                <div className="text-sm font-semibold text-slate-100">Import Reference Image</div>
+                <div className="text-[11px] text-slate-400">
+                  Choose an image from disk and start a new project on Step 1 with it loaded.
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleOpenProjectFile()}
+                className="text-left p-4 rounded-xl bg-slate-900 border border-slate-800 hover:border-amber-500/70 hover:bg-slate-900/90 transition space-y-2 group"
+              >
+                <div className="w-9 h-9 rounded-lg bg-amber-600/20 border border-amber-500/40 flex items-center justify-center text-amber-400 group-hover:bg-amber-600/30">
+                  <FolderOpen className="w-4 h-4" />
+                </div>
+                <div className="text-sm font-semibold text-slate-100">
+                  Open Project File (.prig.json)
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Load a saved PromptRig3D project from disk.
+                </div>
+              </button>
+            </div>
+          </section>
+
+          {/* Recent Projects Section */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-slate-400" />
+                <span>Recent Projects ({recentProjects.length})</span>
+              </h2>
+            </div>
+
+            {recentProjects.length === 0 ? (
+              <div className="p-8 rounded-xl bg-slate-900/50 border border-dashed border-slate-800 text-center space-y-2">
+                <Plus className="w-6 h-6 text-slate-600 mx-auto" />
+                <div className="text-xs text-slate-400">
+                  No saved projects yet. Choose one of the cards above to get started!
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {recentProjects.map((proj) => {
+                  const isRenaming = renamingId === proj.id
+                  const updatedStr = new Date(proj.updatedAt).toLocaleString('en-US', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit'
+                  })
+                  return (
+                    <div
+                      key={proj.id}
+                      className="rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 overflow-hidden flex flex-col transition"
+                    >
+                      <div
+                        onClick={() => openProjectById(proj.id)}
+                        className="h-32 bg-slate-950 flex items-center justify-center cursor-pointer relative overflow-hidden border-b border-slate-800"
+                      >
+                        {proj.thumbnail ? (
+                          <img
+                            src={proj.thumbnail}
+                            alt={proj.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Box className="w-8 h-8 text-slate-700" />
+                        )}
+                        <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-[10px] font-medium text-sky-300">
+                          {getStepBadgeLabel(proj.activeStep)}
+                        </span>
+                      </div>
+
+                      <div className="p-3 space-y-2 flex-1 flex flex-col justify-between">
+                        <div>
+                          {isRenaming ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault()
+                                renameProjectInHub(proj.id, renameValue)
+                                setRenamingId(null)
+                              }}
+                              className="flex gap-1"
+                            >
+                              <input
+                                autoFocus
+                                type="text"
+                                value={renameValue}
+                                onChange={(e) => setRenameValue(e.target.value)}
+                                onBlur={() => {
+                                  if (renameValue.trim()) {
+                                    renameProjectInHub(proj.id, renameValue)
+                                  }
+                                  setRenamingId(null)
+                                }}
+                                className="flex-1 bg-slate-950 border border-sky-500 rounded px-2 py-0.5 text-xs text-slate-100 focus:outline-none"
+                              />
+                            </form>
+                          ) : (
+                            <div className="font-semibold text-xs text-slate-100 truncate">
+                              {proj.name}
+                            </div>
+                          )}
+                          <div className="text-[10px] text-slate-500 mt-0.5">
+                            Last modified: {updatedStr}
+                          </div>
+                          {proj.projectFolder && (
+                            <div
+                              className="text-[9px] text-slate-500 truncate mt-0.5 font-mono"
+                              title={proj.projectFolder}
+                            >
+                              {proj.projectFolder}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => openProjectById(proj.id)}
+                            className="flex-1 py-1 px-2 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium transition"
+                          >
+                            Open
+                          </button>
+                          {proj.projectFolder && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const api = window.promptrig3d ?? window.forge3d
+                                void api?.openProjectFolder(proj.projectFolder!)
+                              }}
+                              title="Open project folder"
+                              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+                            >
+                              <FolderOpen className="w-3 h-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingId(proj.id)
+                              setRenameValue(proj.name)
+                            }}
+                            title="Rename"
+                            className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const warningMsg = proj.projectFolder
+                                ? `WARNING: Permanently delete project "${proj.name}" and its ENTIRE folder on disk?\n\n${proj.projectFolder}\n\nThis cannot be undone.`
+                                : `WARNING: Permanently delete project "${proj.name}"? This cannot be undone.`
+                              if (window.confirm(warningMsg)) {
+                                deleteProjectFromHub(proj.id)
+                              }
+                            }}
+                            title="Permanently delete project & folder"
+                            className="p-1.5 rounded bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 transition"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+    </div>
+  )
+}

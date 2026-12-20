@@ -1,0 +1,347 @@
+import React, { useEffect, useState } from 'react'
+import { Sliders, Palette, Move3d, Ruler } from 'lucide-react'
+import { useEditorStore } from '../../store/useEditorStore'
+import { computeObjectDimensions } from '../../utils/sceneRegistry'
+
+const RAD_TO_DEG = 180 / Math.PI
+const DEG_TO_RAD = Math.PI / 180
+
+export const InspectorPanel: React.FC = () => {
+  const nodes = useEditorStore((s) => s.nodes)
+  const selectedIds = useEditorStore((s) => s.selectedIds)
+  const updateNodeTransform = useEditorStore((s) => s.updateNodeTransform)
+  const updateNodeMaterial = useEditorStore((s) => s.updateNodeMaterial)
+  const updateNodeParameter = useEditorStore((s) => s.updateNodeParameter)
+  const scaleObjectToHeightCm = useEditorStore((s) => s.scaleObjectToHeightCm)
+
+  const primaryId = selectedIds[0] ?? null
+  const node = primaryId ? nodes[primaryId] : null
+
+  const [dims, setDims] = useState<[number, number, number]>([0, 0, 0])
+  const [targetHeightInput, setTargetHeightInput] = useState('')
+
+  useEffect(() => {
+    if (!primaryId) {
+      setDims([0, 0, 0])
+      setTargetHeightInput('')
+      return
+    }
+    const timer = requestAnimationFrame(() => {
+      const d = computeObjectDimensions(primaryId)
+      setDims(d)
+      setTargetHeightInput(String(Math.round(d[1] * 100)))
+    })
+    return () => cancelAnimationFrame(timer)
+  }, [primaryId, nodes])
+
+  // If a child mesh is selected, check its parent group for AI parametric sliders
+  const parametricOwner =
+    node?.parameters && Object.keys(node.parameters).length > 0
+      ? node
+      : node?.parentId && nodes[node.parentId]?.parameters
+      ? nodes[node.parentId]
+      : null
+
+  if (!node) {
+    return (
+      <div className="flex-1 flex flex-col bg-slate-900">
+        <div className="px-2.5 py-2 border-b border-slate-800">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Inspector
+          </span>
+        </div>
+        <div className="flex-1 flex items-center justify-center p-4 text-center text-xs text-slate-500">
+          Select an object in the 3D viewport or Outliner to edit its transform, materials, and parameters.
+        </div>
+      </div>
+    )
+  }
+
+  const updateVectorField = (
+    field: 'position' | 'rotation' | 'scale',
+    axisIndex: 0 | 1 | 2,
+    rawVal: string
+  ) => {
+    const parsed = parseFloat(rawVal)
+    if (Number.isNaN(parsed)) return
+    const next: [number, number, number] = [...node[field]]
+    next[axisIndex] = field === 'rotation' ? parsed * DEG_TO_RAD : parsed
+    updateNodeTransform(node.id, { [field]: next }, true)
+  }
+
+  const axes = ['X', 'Y', 'Z'] as const
+
+  return (
+    <div className="flex-1 flex flex-col min-h-0 bg-slate-900">
+      <div className="px-2.5 py-2 border-b border-slate-800 flex items-center justify-between">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Inspector
+        </span>
+        <span className="text-[11px] text-sky-400 font-medium truncate max-w-[160px]">
+          {node.name}
+        </span>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
+        {/* Dimensions in cm & m + Exact Height Scaler */}
+        <section className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-2">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="flex items-center gap-1 font-semibold text-slate-300">
+              <Ruler className="w-3.5 h-3.5 text-sky-400" />
+              <span>Dimensions (1 unit = 1 m)</span>
+            </span>
+            <span className="text-[10px] text-slate-400 font-mono">
+              {dims[1].toFixed(2)} m tall
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
+            <div className="bg-slate-900 rounded py-1 border border-slate-800/80">
+              <div className="text-slate-500">Height</div>
+              <div className="text-sky-300 font-semibold">{Math.round(dims[1] * 100)} cm</div>
+            </div>
+            <div className="bg-slate-900 rounded py-1 border border-slate-800/80">
+              <div className="text-slate-500">Width</div>
+              <div className="text-slate-200">{Math.round(dims[0] * 100)} cm</div>
+            </div>
+            <div className="bg-slate-900 rounded py-1 border border-slate-800/80">
+              <div className="text-slate-500">Depth</div>
+              <div className="text-slate-200">{Math.round(dims[2] * 100)} cm</div>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const cm = parseFloat(targetHeightInput)
+              if (!Number.isNaN(cm) && cm > 0) {
+                scaleObjectToHeightCm(node.id, cm)
+              }
+            }}
+            className="flex items-center gap-1.5 pt-0.5"
+          >
+            <label className="text-[10px] text-slate-400 shrink-0">Scale height (cm):</label>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={targetHeightInput}
+              onChange={(e) => setTargetHeightInput(e.target.value)}
+              className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[11px] text-slate-100 font-mono focus:outline-none focus:border-sky-500"
+            />
+            <button
+              type="submit"
+              className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-medium transition"
+            >
+              Apply
+            </button>
+          </form>
+        </section>
+
+        {/* Transform Section */}
+        <section className="space-y-2">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+            <Move3d className="w-3.5 h-3.5 text-sky-400" />
+            <span>Transform</span>
+          </div>
+
+          {/* Position */}
+          <div className="space-y-1">
+            <div className="text-[10px] text-slate-400">Position (m)</div>
+            <div className="grid grid-cols-3 gap-1">
+              {axes.map((axis, idx) => (
+                <label key={axis} className="flex items-center bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5">
+                  <span className="text-[10px] font-semibold text-slate-500 mr-1">{axis}</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    value={Number(node.position[idx].toFixed(3))}
+                    onChange={(e) => updateVectorField('position', idx as 0 | 1 | 2, e.target.value)}
+                    className="w-full bg-transparent text-[11px] text-slate-200 focus:outline-none font-mono"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Rotation (Degrees) */}
+          <div className="space-y-1">
+            <div className="text-[10px] text-slate-400">Rotation (°)</div>
+            <div className="grid grid-cols-3 gap-1">
+              {axes.map((axis, idx) => (
+                <label key={axis} className="flex items-center bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5">
+                  <span className="text-[10px] font-semibold text-slate-500 mr-1">{axis}</span>
+                  <input
+                    type="number"
+                    step={1}
+                    value={Number((node.rotation[idx] * RAD_TO_DEG).toFixed(1))}
+                    onChange={(e) => updateVectorField('rotation', idx as 0 | 1 | 2, e.target.value)}
+                    className="w-full bg-transparent text-[11px] text-slate-200 focus:outline-none font-mono"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Scale */}
+          <div className="space-y-1">
+            <div className="text-[10px] text-slate-400">Scale</div>
+            <div className="grid grid-cols-3 gap-1">
+              {axes.map((axis, idx) => (
+                <label key={axis} className="flex items-center bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5">
+                  <span className="text-[10px] font-semibold text-slate-500 mr-1">{axis}</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    value={Number(node.scale[idx].toFixed(3))}
+                    onChange={(e) => updateVectorField('scale', idx as 0 | 1 | 2, e.target.value)}
+                    className="w-full bg-transparent text-[11px] text-slate-200 focus:outline-none font-mono"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* PBR Material Section (for meshes/primitives/csg) */}
+        {node.material && (
+          <section className="space-y-2.5 pt-2 border-t border-slate-800">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+              <Palette className="w-3.5 h-3.5 text-sky-400" />
+              <span>Material (PBR)</span>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-slate-400">Base Color</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="color"
+                  value={node.material.color}
+                  onChange={(e) => updateNodeMaterial(node.id, { color: e.target.value })}
+                  className="w-6 h-6 rounded bg-transparent border border-slate-700 cursor-pointer"
+                />
+                <span className="text-[11px] font-mono text-slate-300 uppercase">
+                  {node.material.color}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-400">Roughness</span>
+                <span className="font-mono text-slate-300">{node.material.roughness.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={node.material.roughness}
+                onChange={(e) =>
+                  updateNodeMaterial(node.id, { roughness: parseFloat(e.target.value) })
+                }
+                className="w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-400">Metalness</span>
+                <span className="font-mono text-slate-300">{node.material.metalness.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={node.material.metalness}
+                onChange={(e) =>
+                  updateNodeMaterial(node.id, { metalness: parseFloat(e.target.value) })
+                }
+                className="w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              />
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-xs text-slate-400">Emissive Color</span>
+              <input
+                type="color"
+                value={node.material.emissive}
+                onChange={(e) => updateNodeMaterial(node.id, { emissive: e.target.value })}
+                className="w-6 h-6 rounded bg-transparent border border-slate-700 cursor-pointer"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-400">Emissive Intensity</span>
+                <span className="font-mono text-slate-300">
+                  {node.material.emissiveIntensity.toFixed(2)}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={5}
+                step={0.05}
+                value={node.material.emissiveIntensity}
+                onChange={(e) =>
+                  updateNodeMaterial(node.id, { emissiveIntensity: parseFloat(e.target.value) })
+                }
+                className="w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={node.material.flatShading}
+                onChange={(e) => updateNodeMaterial(node.id, { flatShading: e.target.checked }, true)}
+                className="rounded border-slate-700 bg-slate-950 text-sky-500"
+              />
+              <span>Flat Shading (Low-Poly)</span>
+            </label>
+          </section>
+        )}
+
+        {/* Dynamic AI Parametric Sliders */}
+        {parametricOwner && parametricOwner.parameters && (
+          <section className="space-y-2.5 pt-2 border-t border-slate-800">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+                <Sliders className="w-3.5 h-3.5 text-sky-400" />
+                <span>AI Parameters</span>
+              </div>
+              <span className="text-[10px] text-slate-500 truncate max-w-[110px]">
+                {parametricOwner.name}
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {Object.entries(parametricOwner.parameters)
+                .filter(([, def]) => def && typeof def.value === 'number')
+                .map(([key, def]) => (
+                <div key={key} className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-300">{def.label || key}</span>
+                    <span className="font-mono text-sky-400">{def.value}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={def.min}
+                    max={def.max}
+                    step={def.step}
+                    value={def.value}
+                    onChange={(e) =>
+                      updateNodeParameter(parametricOwner.id, key, parseFloat(e.target.value))
+                    }
+                    className="w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+                  />
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  )
+}
