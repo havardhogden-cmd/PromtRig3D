@@ -10,6 +10,8 @@ const bridgeApi = {
 
   chooseProjectFolder: (projectName?: string) =>
     ipcRenderer.invoke('dialog:chooseProjectFolder', projectName),
+  getDefaultProjectsFolder: () => ipcRenderer.invoke('projects:getDefaultFolder'),
+  chooseDefaultProjectsFolder: () => ipcRenderer.invoke('projects:chooseDefaultFolder'),
   saveProjectToFolder: (folderPath: string, jsonContent: string) =>
     ipcRenderer.invoke('project:saveToFolder', folderPath, jsonContent),
   deleteProjectFolder: (folderPath: string) =>
@@ -22,9 +24,20 @@ const bridgeApi = {
     filename: string,
     data: ArrayBuffer
   ) => ipcRenderer.invoke('project:saveAsset', folderPath, subfolder, filename, data),
+  readProjectAsset: (
+    folderPath: string,
+    subfolder: 'concepts' | 'models' | 'exports',
+    filename: string
+  ) => ipcRenderer.invoke('project:readAsset', folderPath, subfolder, filename),
+  listProjectAssets: (folderPath: string) =>
+    ipcRenderer.invoke('project:listAssets', folderPath),
 
-  exportBinaryFile: (data: ArrayBuffer, defaultName: string, extension: 'glb' | 'fbx' | 'obj') =>
-    ipcRenderer.invoke('dialog:exportBinaryFile', data, defaultName, extension),
+  exportBinaryFile: (
+    data: ArrayBuffer,
+    defaultName: string,
+    extension: 'glb' | 'fbx' | 'obj',
+    defaultDir?: string
+  ) => ipcRenderer.invoke('dialog:exportBinaryFile', data, defaultName, extension, defaultDir),
 
   getMcpStatus: () => ipcRenderer.invoke('mcp:getStatus'),
 
@@ -70,24 +83,7 @@ const bridgeApi = {
     ipcRenderer.send('mcp:exportModel:response', requestId, result)
   },
 
-  checkLocalEngineStatus: () => ipcRenderer.invoke('localEngine:checkStatus'),
-  installLocalEngine: () => ipcRenderer.invoke('localEngine:installAndStart'),
-  pullLocalModel: (modelTag: string) => ipcRenderer.invoke('localEngine:pullModel', modelTag),
-  createCustom3DModelProfile: (baseModel?: string) =>
-    ipcRenderer.invoke('localEngine:createCustom3DModelProfile', baseModel),
-  onLocalEngineProgress: (callback: (progress: unknown) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, progress: unknown) => callback(progress)
-    ipcRenderer.on('localEngine:progress', handler)
-    return () => ipcRenderer.removeListener('localEngine:progress', handler)
-  },
   getSystemResources: () => ipcRenderer.invoke('localEngine:getSystemResources'),
-  getLoadedLocalModels: () => ipcRenderer.invoke('localEngine:getLoadedModels'),
-  unloadLocalModel: (modelTag: string) => ipcRenderer.invoke('localEngine:unloadModel', modelTag),
-  stopLocalEngine: () => ipcRenderer.invoke('localEngine:stopEngine'),
-  getLocalModelStoragePath: () => ipcRenderer.invoke('localEngine:getModelStoragePath'),
-  openLocalModelFolder: () => ipcRenderer.invoke('localEngine:openModelFolder'),
-  chooseLocalModelFolder: () => ipcRenderer.invoke('localEngine:chooseModelFolder'),
-  deleteLocalModel: (modelTag: string) => ipcRenderer.invoke('localEngine:deleteModel', modelTag),
 
   getLocal3DPacks: () => ipcRenderer.invoke('local3d:getPacks'),
   getLocal3DStorageInfo: () => ipcRenderer.invoke('local3d:getStorageInfo'),
@@ -95,7 +91,7 @@ const bridgeApi = {
   chooseLocal3DFolder: () => ipcRenderer.invoke('local3d:chooseFolder'),
   getLocal3DEngineStatus: (comfyuiUrl?: string) => ipcRenderer.invoke('local3d:getStatus', comfyuiUrl),
   getLocal3DEngineLogs: () => ipcRenderer.invoke('local3d:getLogs'),
-  startLocal3DEngine: (opts?: { comfyuiUrl?: string; ejectOllama?: boolean; ollamaUrl?: string }) =>
+  startLocal3DEngine: (opts?: { comfyuiUrl?: string }) =>
     ipcRenderer.invoke('local3d:startEngine', opts),
   stopLocal3DEngine: () => ipcRenderer.invoke('local3d:stopEngine'),
   installLocal3DPack: (packId: string) => ipcRenderer.invoke('local3d:installPack', packId),
@@ -110,4 +106,3 @@ const bridgeApi = {
 }
 
 contextBridge.exposeInMainWorld('promptrig3d', bridgeApi)
-contextBridge.exposeInMainWorld('forge3d', bridgeApi)

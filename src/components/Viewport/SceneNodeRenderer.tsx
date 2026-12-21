@@ -91,41 +91,48 @@ export const SceneNodeRenderer: React.FC<SceneNodeRendererProps> = ({ nodeId }) 
     return tex
   }
 
-  const colorMap = useMemo(
-    () => loadTex(node?.material?.mapDataUrl, true, node?.material?.flipY),
-    [node?.material?.mapDataUrl, node?.material?.flipY]
-  )
+  const matFlipY = node?.material?.flipY
+  const colorUrl = node?.material?.mapDataUrl
+  const roughUrl = node?.material?.roughnessMapDataUrl
+  const metalUrl = node?.material?.metalnessMapDataUrl
+  const normalUrl = node?.material?.normalMapDataUrl
+  const aoUrl = node?.material?.aoMapDataUrl
 
-  const roughnessMap = useMemo(
-    () => loadTex(node?.material?.roughnessMapDataUrl, false, node?.material?.flipY),
-    [node?.material?.roughnessMapDataUrl, node?.material?.flipY]
-  )
+  const textures = useMemo(() => {
+    const dataCache = new Map<string, THREE.Texture>()
+    const getLinearTex = (url: string | undefined) => {
+      if (!url) return null
+      const existing = dataCache.get(url)
+      if (existing) return existing
+      const tex = loadTex(url, false, matFlipY)
+      if (tex) dataCache.set(url, tex)
+      return tex
+    }
 
-  const metalnessMap = useMemo(
-    () => loadTex(node?.material?.metalnessMapDataUrl, false, node?.material?.flipY),
-    [node?.material?.metalnessMapDataUrl, node?.material?.flipY]
-  )
+    const colorMap = loadTex(colorUrl, true, matFlipY)
+    const roughnessMap = getLinearTex(roughUrl)
+    const metalnessMap = getLinearTex(metalUrl)
+    const normalMap = getLinearTex(normalUrl)
+    const aoMap = getLinearTex(aoUrl)
+    if (aoMap) aoMap.channel = 0
 
-  const normalMap = useMemo(
-    () => loadTex(node?.material?.normalMapDataUrl, false, node?.material?.flipY),
-    [node?.material?.normalMapDataUrl, node?.material?.flipY]
-  )
+    const unique = new Set<THREE.Texture>()
+    for (const tex of [colorMap, roughnessMap, metalnessMap, normalMap, aoMap]) {
+      if (tex) unique.add(tex)
+    }
 
-  const aoMap = useMemo(() => {
-    const tex = loadTex(node?.material?.aoMapDataUrl, false, node?.material?.flipY)
-    if (tex) tex.channel = 0
-    return tex
-  }, [node?.material?.aoMapDataUrl, node?.material?.flipY])
+    return { colorMap, roughnessMap, metalnessMap, normalMap, aoMap, unique }
+  }, [colorUrl, roughUrl, metalUrl, normalUrl, aoUrl, matFlipY])
 
   useEffect(() => {
     return () => {
-      colorMap?.dispose()
-      roughnessMap?.dispose()
-      metalnessMap?.dispose()
-      normalMap?.dispose()
-      aoMap?.dispose()
+      for (const tex of textures.unique) {
+        tex.dispose()
+      }
     }
-  }, [colorMap, roughnessMap, metalnessMap, normalMap, aoMap])
+  }, [textures])
+
+  const { colorMap, roughnessMap, metalnessMap, normalMap, aoMap } = textures
 
   if (!node) return null
 
@@ -200,7 +207,7 @@ export const SceneNodeRenderer: React.FC<SceneNodeRendererProps> = ({ nodeId }) 
         emissive={isSelected ? '#0ea5e9' : mat.emissive}
         emissiveIntensity={isSelected ? Math.max(mat.emissiveIntensity, 0.18) : mat.emissiveIntensity}
         flatShading={mat.flatShading}
-        vertexColors={hasVertexColors}
+        vertexColors={hasVertexColors && !colorMap}
         side={node.externalGeometryId ? THREE.DoubleSide : THREE.FrontSide}
         wireframe={wireframe && isHeavyMesh}
         transparent={wireframe && !isHeavyMesh}

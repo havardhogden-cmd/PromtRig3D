@@ -66,7 +66,7 @@ function sendJson(res: http.ServerResponse, statusCode: number, data: unknown) {
   res.end(JSON.stringify(data))
 }
 
-export class Forge3DMcpServer {
+export class PromptRig3DMcpServer {
   private server: http.Server | null = null
   private transports = new Map<string, SSEServerTransport>()
   private status: McpStatus = { running: false, port: 3845, host: '127.0.0.1' }
@@ -100,7 +100,7 @@ export class Forge3DMcpServer {
 
     mcp.tool(
       'generate_or_update_model',
-      'Generer eller oppdater en 3D-modell i Forge3D Studio ved hjelp av en synkron Three.js builderCode-funksjonskropp som tar (THREE, params) og returnerer en THREE.Group.',
+      'Generer eller oppdater en 3D-modell i PromptRig3D ved hjelp av en synkron Three.js builderCode-funksjonskropp som tar (THREE, params) og returnerer en THREE.Group.',
       {
         action: z.enum(['create', 'modify_selected', 'add_parts']),
         builderCode: z

@@ -20,6 +20,8 @@ export type Hi3DResolution = '512' | '1024'
 
 export type Hi3DWeightDtype = 'fp16' | 'fp8'
 
+export type AppLanguage = 'en' | 'no'
+
 export type AIStylePreset = 'stylized' | 'scifi' | 'lowpoly' | 'organic'
 
 export type MeshDensityPreset = 'low' | 'balanced' | 'high_flow'
@@ -134,6 +136,7 @@ export interface ProviderQuotaInfo {
 
 export interface AISettings {
   provider: AIProviderType
+  language: AppLanguage
   stylePreset: AIStylePreset
   meshDensity: MeshDensityPreset
   comfyuiUrl: string
@@ -216,9 +219,12 @@ export type Local3DPackId =
   | 'img2d-birefnet'
   | 'mesh-trellis2'
   | 'mesh-pixal3d'
+  | 'refiner-direct3dv3'
   | 'refiner-hi3d'
   | 'rig-mia'
   | 'anim-hymotion'
+
+export type Local3DPackRequirement = 'required' | 'recommended' | 'optional' | 'coming_soon'
 
 export interface Local3DPackDefinition {
   id: Local3DPackId
@@ -228,6 +234,9 @@ export interface Local3DPackDefinition {
   estimatedSizeGb: number
   vramRequiredGb: number
   requiresCore: boolean
+  requirement: Local3DPackRequirement
+  installable: boolean
+  stepLabel: string
   ownedPaths: string[]
   category: 'core' | 'img2d' | 'mesh' | 'refiner' | 'rig' | 'anim'
 }
@@ -244,6 +253,7 @@ export interface Local3DStorageInfo {
   usedGb: number
   diskFreeGb: number | null
   isCustom: boolean
+  isPortableDir?: boolean
   packSizesGb: Partial<Record<Local3DPackId, number>>
 }
 
@@ -277,7 +287,7 @@ export interface ActiveLocalGpuJob {
   startedAt: number
 }
 
-export interface Forge3DAPI {
+export interface PromptRig3DAPI {
   openExternal: (url: string) => Promise<void>
   saveProject: (jsonContent: string, defaultName?: string) => Promise<{ canceled: boolean; filePath?: string }>
   openProject: () => Promise<{
@@ -287,6 +297,8 @@ export interface Forge3DAPI {
     filePath?: string
   }>
   chooseProjectFolder: (projectName?: string) => Promise<{ canceled: boolean; folderPath?: string }>
+  getDefaultProjectsFolder: () => Promise<{ path: string; isCustom: boolean }>
+  chooseDefaultProjectsFolder: () => Promise<{ canceled: boolean; path?: string; isCustom?: boolean }>
   saveProjectToFolder: (
     folderPath: string,
     jsonContent: string
@@ -299,10 +311,19 @@ export interface Forge3DAPI {
     filename: string,
     data: ArrayBuffer
   ) => Promise<{ success: boolean; filePath?: string; error?: string }>
+  readProjectAsset: (
+    folderPath: string,
+    subfolder: 'concepts' | 'models' | 'exports',
+    filename: string
+  ) => Promise<{ success: boolean; data?: ArrayBuffer; error?: string }>
+  listProjectAssets: (
+    folderPath: string
+  ) => Promise<{ concepts: string[]; models: string[]; exports: string[] }>
   exportBinaryFile: (
     data: ArrayBuffer,
     defaultName: string,
-    extension: 'glb' | 'fbx' | 'obj'
+    extension: 'glb' | 'fbx' | 'obj',
+    defaultDir?: string
   ) => Promise<{ canceled: boolean; filePath?: string; error?: string }>
   getMcpStatus: () => Promise<{ running: boolean; port: number; host: string; error?: string }>
   setMcpConfig: (enabled: boolean, port: number) => Promise<{ running: boolean; port: number; host: string; error?: string }>
@@ -326,26 +347,7 @@ export interface Forge3DAPI {
     ) => void
   ) => () => void
   sendMcpExportModelResponse: (requestId: string, result: { success: boolean; filePath?: string; error?: string }) => void
-  checkLocalEngineStatus: () => Promise<LocalEngineStatus>
-  installLocalEngine: () => Promise<{ success: boolean; running: boolean; error?: string }>
-  pullLocalModel: (modelTag: string) => Promise<{ success: boolean; modelTag?: string; error?: string }>
-  createCustom3DModelProfile: (
-    baseModel?: string
-  ) => Promise<{ success: boolean; modelName?: string; error?: string }>
-  onLocalEngineProgress: (callback: (progress: LocalEngineProgress) => void) => () => void
   getSystemResources: () => Promise<SystemResourcesInfo>
-  getLoadedLocalModels: () => Promise<LoadedLocalModel[]>
-  unloadLocalModel: (modelTag: string) => Promise<{ success: boolean; error?: string }>
-  stopLocalEngine: () => Promise<{ success: boolean; stopped: boolean; error?: string }>
-  getLocalModelStoragePath: () => Promise<LocalModelStorageInfo>
-  openLocalModelFolder: () => Promise<{ success: boolean; error?: string }>
-  chooseLocalModelFolder: () => Promise<{
-    canceled: boolean
-    path?: string
-    usedGb?: number
-    restartRequired?: boolean
-  }>
-  deleteLocalModel: (modelTag: string) => Promise<{ success: boolean; error?: string }>
   getLocal3DPacks: () => Promise<Local3DPackDefinition[]>
   getLocal3DStorageInfo: () => Promise<Local3DStorageInfo>
   openLocal3DFolder: () => Promise<{ success: boolean; error?: string }>
@@ -354,13 +356,12 @@ export interface Forge3DAPI {
     path?: string
     usedGb?: number
     isCustom?: boolean
+    isPortableDir?: boolean
   }>
   getLocal3DEngineStatus: (comfyuiUrl?: string) => Promise<Local3DEngineStatus>
   getLocal3DEngineLogs: () => Promise<{ logs: string[]; lastExitError: string | null }>
   startLocal3DEngine: (opts?: {
     comfyuiUrl?: string
-    ejectOllama?: boolean
-    ollamaUrl?: string
   }) => Promise<{ success: boolean; running: boolean; external?: boolean; error?: string }>
   stopLocal3DEngine: () => Promise<{ success: boolean; stopped: boolean; error?: string }>
   installLocal3DPack: (packId: Local3DPackId) => Promise<{ success: boolean; error?: string }>
@@ -374,7 +375,6 @@ export interface Forge3DAPI {
 
 declare global {
   interface Window {
-    promptrig3d?: Forge3DAPI
-    forge3d?: Forge3DAPI
+    promptrig3d?: PromptRig3DAPI
   }
 }

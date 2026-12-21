@@ -14,15 +14,18 @@ import {
   buildBiRefNetWorkflow,
   buildZImageEditWorkflow,
   buildZImageWorkflow,
+  Concept2DPose,
+  Concept2DStyle,
   downloadComfyOutput,
-  freeComfyUIMemory,
   interruptComfyJob,
   pollComfyJob,
+  prepareVRAMForLocalJob,
   queueComfyWorkflow,
   uploadImageToComfyUI
 } from '../../utils/comfyUIClient'
 import { refreshAvailableModelsAndEngines } from '../../utils/modelDiscovery'
 import { StepGuideCard } from '../Toolbar/StepGuideCard'
+import { t } from '../../utils/i18n'
 
 interface ConceptChatMsg {
   id: string
@@ -32,24 +35,25 @@ interface ConceptChatMsg {
 }
 
 const NEW_QUICK_PROMPTS = [
-  'Medieval wooden treasure chest with iron bands, 3/4 view',
-  'Stylized knight character in A-pose, full body, front view',
-  'Stylized sci-fi armored helmet, front 3/4 view',
-  'Compact friendly sci-fi scout robot in A-pose, full body'
+  '1980s muscular military action hero, olive tactical vest, ammo belt, combat boots, serious face',
+  'Weathered medieval knight in scratched steel plate armor, chainmail, leather straps',
+  'Post-apocalyptic survivor wearing worn denim jeans, field jacket, backpack, boots',
+  'Heavy weathered medieval wooden treasure chest with rusted iron bands, 3/4 view'
 ]
 
 const EDIT_QUICK_CHIPS = [
-  'Make the cloak crimson red',
-  'Golden trim on the armor',
-  'Brighter stylized PBR lighting',
-  'Remove floor shadow completely'
+  'gritty worn tactical military vest and ammo belt',
+  'rugged scarred face, stubble beard, intense gaze',
+  'dark olive combat pants and dusty leather boots',
+  'more weathered textures and finer fabric detail'
 ]
 
 export const Concept2DPanel: React.FC = () => {
   const referenceImage = useEditorStore((s) => s.referenceImage)
-  const setReferenceImage = useEditorStore((s) => s.setReferenceImage)
+  const pushConcept2DImage = useEditorStore((s) => s.pushConcept2DImage)
   const setPipelineStage = useEditorStore((s) => s.setPipelineStage)
   const settings = useEditorStore((s) => s.settings)
+  const lang = settings.language
   const setSettingsModalOpen = useEditorStore((s) => s.setSettingsModalOpen)
   const activeLocalGpuJob = useEditorStore((s) => s.activeLocalGpuJob)
   const setActiveLocalGpuJob = useEditorStore((s) => s.setActiveLocalGpuJob)
@@ -65,8 +69,11 @@ export const Concept2DPanel: React.FC = () => {
     }
   ])
   const [prompt, setPrompt] = useState('')
-  const [forceNew, setForceNew] = useState(false)
-  const [editStrength, setEditStrength] = useState(0.68)
+  const [imageStyle, setImageStyle] = useState<Concept2DStyle>('realistic')
+  const [imagePose, setImagePose] = useState<Concept2DPose>('t-pose')
+  const [basePromptMemory, setBasePromptMemory] = useState('')
+  const [editMode, setEditMode] = useState(false)
+  const [editStrength, setEditStrength] = useState(0.8)
   const [seed, setSeed] = useState('')
   const [steps, setSteps] = useState(9)
   const [showAdvanced, setShowAdvanced] = useState(false)
@@ -87,7 +94,7 @@ export const Concept2DPanel: React.FC = () => {
   }, [messages, statusText])
 
   const checkPackStatus = async () => {
-    const api = window.promptrig3d ?? window.forge3d
+    const api = window.promptrig3d
     if (!api?.getLocal3DEngineStatus) return
     try {
       const status = await api.getLocal3DEngineStatus(settings.comfyuiUrl)
@@ -104,7 +111,7 @@ export const Concept2DPanel: React.FC = () => {
   }, [settings.comfyuiUrl])
 
   const saveImageToProjectFolder = async (dataUrl: string, filename: string) => {
-    const api = window.promptrig3d ?? window.forge3d
+    const api = window.promptrig3d
     if (!activeProjectFolder || !api?.saveProjectAsset) return
     try {
       const res = await fetch(dataUrl)
@@ -146,9 +153,9 @@ export const Concept2DPanel: React.FC = () => {
     })
   }
 
-  const isEditingMode = Boolean(referenceImage) && !forceNew
+  const isEditingMode = Boolean(referenceImage) && editMode
 
-  const compositeOntoWhite = async (dataUrl: string): Promise<string> => {
+  const compositeOntoNeutralGray = async (dataUrl: string): Promise<string> => {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image()
       el.onload = () => resolve(el)
@@ -197,9 +204,9 @@ export const Concept2DPanel: React.FC = () => {
     abortRef.current = abort
 
     try {
-      const api = window.promptrig3d ?? window.forge3d
+      const api = window.promptrig3d
       if (api?.startLocal3DEngine && !isEngineRunning) {
-        setStatusText('Starting local ComfyUI engine...')
+        setStatusText(t(lang, 'Starting local ComfyUI engine...', 'Starter lokal ComfyUI-motor...'))
         const startRes = await api.startLocal3DEngine({ comfyuiUrl: settings.comfyuiUrl })
         if (!startRes.success) {
           throw new Error(startRes.error || 'Could not start local ComfyUI engine.')
@@ -208,34 +215,52 @@ export const Concept2DPanel: React.FC = () => {
         void refreshAvailableModelsAndEngines()
       }
 
+      // Only unload VRAM when switching from a different model (keeps Z-Image-Turbo hot during edits!)
+      await prepareVRAMForLocalJob({
+        jobType: 'comfy-2d',
+        comfyuiUrl: settings.comfyuiUrl,
+        onStatus: (txt) => setStatusText(txt)
+      })
+
       setActiveLocalGpuJob({
         source: 'comfy-2d',
         label: mode === 'edit' ? '2D Edit (Z-Image-Turbo)' : '2D Concept (Z-Image-Turbo)',
         startedAt: Date.now()
       })
 
-      await freeComfyUIMemory(settings.comfyuiUrl)
-
       const parsedSeed = seed.trim() ? Number(seed.trim()) : undefined
       let workflow: Record<string, unknown>
 
       if (mode === 'edit' && referenceImage) {
-        const flatWhite = await compositeOntoWhite(referenceImage)
+        // Keep the original character description so Z-Image-Turbo doesn't forget what it's editing,
+        // and strip conflicting old pose words when the user requests a new pose.
+        const mentionsPose = /\b(t[\s-]?pose|a[\s-]?pose)\b/i.test(cleanPrompt)
+        const cleanedBase = mentionsPose
+          ? basePromptMemory.replace(/\b(strict\s+|clean\s+|relaxed\s+)?(t[\s-]?pose|a[\s-]?pose)\b/gi, '').trim()
+          : basePromptMemory
+        const combinedPrompt = cleanedBase ? `${cleanedBase}, ${cleanPrompt}` : cleanPrompt
+        setBasePromptMemory(combinedPrompt)
+        const flatGray = await compositeOntoNeutralGray(referenceImage)
         const uploaded = await uploadImageToComfyUI(
           settings.comfyuiUrl,
-          flatWhite,
+          flatGray,
           `edit_src_${Date.now()}.png`,
           abort.signal
         )
-        workflow = buildZImageEditWorkflow(uploaded.filename, cleanPrompt, {
-          denoise: editStrength,
+        workflow = buildZImageEditWorkflow(uploaded.filename, combinedPrompt, {
+          denoise: mentionsPose ? Math.max(editStrength, 0.9) : editStrength,
           steps,
+          style: imageStyle,
+          pose: imagePose,
           seed: Number.isFinite(parsedSeed) ? parsedSeed : undefined
         })
       } else {
+        setBasePromptMemory(cleanPrompt)
         workflow = buildZImageWorkflow(cleanPrompt, {
           seed: Number.isFinite(parsedSeed) ? parsedSeed : undefined,
-          steps
+          steps,
+          style: imageStyle,
+          pose: imagePose
         })
       }
 
@@ -273,30 +298,39 @@ export const Concept2DPanel: React.FC = () => {
       })
 
       const ts = Date.now()
-      setReferenceImage(dataUrl)
       void saveImageToProjectFolder(dataUrl, `concept_${ts}_raw.png`)
 
       setStatusText(
         isBiRefNetInstalled
-          ? 'Running BiRefNet AI background removal...'
-          : 'Auto-removing outer background (safe mode)...'
+          ? t(lang, 'Running BiRefNet AI background removal...', 'Kjører BiRefNet AI-bakgrunnsfjerning...')
+          : t(lang, 'Auto-removing outer background (safe mode)...', 'Fjerner bakgrunn (enkel modus)...')
       )
 
       let finalNote =
         mode === 'edit'
-          ? 'Updated the image in the viewport! Keep chatting to refine it, or click Next: Generate 3D Mesh.'
-          : 'New concept ready in the viewport! You can now chat to edit this same image, or move to Step 2.'
+          ? t(
+              lang,
+              'Updated the image! Tip: switch to "New" for a fresh anatomy/pose redesign.',
+              'Bildet er oppdatert! Tips: velg «Nytt» for å lage helt ny kropp/stil.'
+            )
+          : t(
+              lang,
+              'New concept ready! Tip: stay in "New" to roll a fresh design, or switch to "Edit" to tweak details.',
+              'Nytt konsept klart! Tips: bli i «Nytt» for å prøve nye variasjoner, eller velg «Rediger» for små justeringer.'
+            )
 
       try {
         const cutout = isBiRefNetInstalled
           ? await runBiRefNetCutout(dataUrl, abort.signal)
           : await removeBackgroundLocally(dataUrl, 38)
-        setReferenceImage(cutout)
+        // Push only the final cutout into the Versions strip (raw is still saved in concepts/)
+        pushConcept2DImage(cutout)
         void saveImageToProjectFolder(cutout, `concept_${ts}_cutout.png`)
         if (!isBiRefNetInstalled) {
           finalNote += ' (Tip: install BiRefNet in Settings for pro AI cutouts.)'
         }
       } catch {
+        pushConcept2DImage(dataUrl)
         finalNote = 'Image saved. Click Remove BG if you want to cut out the background.'
       }
 
@@ -307,7 +341,6 @@ export const Concept2DPanel: React.FC = () => {
         { id: `a_${Date.now()}`, role: 'assistant', text: finalNote, mode }
       ])
       setStatusText('')
-      if (forceNew) setForceNew(false)
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
         setStatusText('Cancelled.')
@@ -337,7 +370,7 @@ export const Concept2DPanel: React.FC = () => {
       const cutout = isBiRefNetInstalled
         ? await runBiRefNetCutout(referenceImage)
         : await removeBackgroundLocally(referenceImage, 38)
-      setReferenceImage(cutout)
+      pushConcept2DImage(cutout)
       void saveImageToProjectFolder(cutout, `concept_${Date.now()}_cutout.png`)
       saveCurrentProject()
       setMessages((prev) => [
@@ -362,11 +395,15 @@ export const Concept2DPanel: React.FC = () => {
       <div className="shrink-0">
         <StepGuideCard
           step={1}
-          title="2D Concept Chat"
-          description="Chat to generate or edit the image in the main viewport. Previous versions are saved in the bottom strip."
-          statusLabel={referenceImage ? 'Image ready' : 'Start here'}
+          title={t(lang, '2D Concept Chat', '2D Konsept-chat')}
+          description={t(
+            lang,
+            'Import your own 2D image, or optionally install Z-Image-Turbo to generate and edit images locally. Versions are saved in the bottom strip.',
+            'Importer et eget 2D-bilde, eller installer valgfrie Z-Image-Turbo for å generere/redigere lokalt. Versjoner lagres i stripen nederst.'
+          )}
+          statusLabel={referenceImage ? t(lang, 'Image ready', 'Bilde klart') : t(lang, 'Start here', 'Start her')}
           ready={Boolean(referenceImage)}
-          nextLabel="Next: Generate 3D Mesh"
+          nextLabel={t(lang, 'Next: Generate 3D Mesh', 'Neste: Lag 3D-modell')}
           onNext={() => setPipelineStage('mesh_3d')}
         />
       </div>
@@ -384,10 +421,18 @@ export const Concept2DPanel: React.FC = () => {
           >
             {m.role === 'user' && m.mode && (
               <div className="text-[9px] font-semibold uppercase tracking-wide text-sky-300 mb-0.5">
-                {m.mode === 'edit' ? 'Edit current image' : 'New image'}
+                {m.mode === 'edit'
+                  ? t(lang, 'Edit current image', 'Rediger nåværende bilde')
+                  : t(lang, 'New image', 'Nytt bilde')}
               </div>
             )}
-            {m.text}
+            {m.id === 'welcome'
+              ? t(
+                  lang,
+                  'Describe a 2D game asset (in English) to generate it locally with Z-Image-Turbo. Once an image is in the viewport, type edits here to refine it before sending to 3D!',
+                  'Importer ditt eget 2D-bilde til høyre, eller bruk valgfrie Z-Image-Turbo her (kun engelsk tekst) for å generere og redigere bilder før du går til 3D!'
+                )
+              : m.text}
           </div>
         ))}
 
@@ -402,34 +447,99 @@ export const Concept2DPanel: React.FC = () => {
 
       {/* Quick actions & prompts */}
       <div className="shrink-0 space-y-2">
+        {/* Style & Pose Selectors */}
+        <div className="space-y-1">
+          <div className="grid grid-cols-4 gap-1">
+            {([
+              { id: 'realistic', label: t(lang, 'Realistic', 'Realistisk') },
+              { id: 'dark', label: t(lang, 'Gritty', 'Mørk/Rå') },
+              { id: 'stylized', label: t(lang, 'Stylized', 'Stilisert') },
+              { id: 'raw', label: t(lang, 'Raw', 'Fri') }
+            ] as Array<{ id: Concept2DStyle; label: string }>).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setImageStyle(opt.id)}
+                className={`py-1 px-1 rounded text-[10px] font-semibold border transition ${
+                  imageStyle === opt.id
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {([
+              { id: 't-pose', label: 'T-Pose' },
+              { id: 'a-pose', label: 'A-Pose' },
+              { id: 'free', label: t(lang, 'Free / Prop', 'Fri / Objekt') }
+            ] as Array<{ id: Concept2DPose; label: string }>).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setImagePose(opt.id)}
+                className={`py-1 px-1 rounded text-[10px] font-semibold border transition ${
+                  imagePose === opt.id
+                    ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+                title={
+                  opt.id === 't-pose'
+                    ? t(lang, 'Strict T-pose (best for rigging — use "New" mode!)', 'Streng T-pose (best for rigging — bruk «Nytt»-modus!)')
+                    : opt.id === 'a-pose'
+                    ? t(lang, 'Natural A-pose (great for characters)', 'Naturlig A-pose (flott for karakterer)')
+                    : t(lang, 'No pose forced (best for props, chests, weapons)', 'Ingen tvunget positur (best for objekter/våpen)')
+                }
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {referenceImage && (
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={isRemovingBg}
               onClick={() => void handleRemoveBg()}
-              className="flex-1 py-1.5 px-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] font-medium flex items-center justify-center gap-1 disabled:opacity-50"
+              className="py-1.5 px-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] font-medium flex items-center justify-center gap-1 disabled:opacity-50"
             >
               {isRemovingBg ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
               ) : (
                 <Eraser className="w-3 h-3 text-emerald-400" />
               )}
-              {isBiRefNetInstalled ? 'BiRefNet Cutout' : 'Basic Cutout'}
+              {isBiRefNetInstalled
+                ? t(lang, 'Cutout', 'Utklipp')
+                : t(lang, 'Basic BG', 'Enkelt')}
             </button>
-            <button
-              type="button"
-              onClick={() => setForceNew((v) => !v)}
-              className={`px-2.5 py-1.5 rounded text-[10px] font-medium border transition flex items-center gap-1 ${
-                forceNew
-                  ? 'bg-sky-600/25 border-sky-500 text-sky-200'
-                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
-              }`}
-              title="Toggle between editing the current image and generating a brand new one"
-            >
-              {forceNew ? <Sparkles className="w-3 h-3" /> : <Wand2 className="w-3 h-3" />}
-              {forceNew ? 'New Mode' : 'Edit Mode'}
-            </button>
+            <div className="flex-1 grid grid-cols-2 bg-slate-950 p-0.5 rounded border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setEditMode(false)}
+                className={`py-1 rounded text-[10px] font-semibold flex items-center justify-center gap-1 transition ${
+                  !editMode ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title={t(lang, 'Generate a completely new image from your description', 'Lag et helt nytt bilde fra teksten din')}
+              >
+                <Sparkles className="w-3 h-3" />
+                {t(lang, 'New', 'Nytt')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditMode(true)}
+                className={`py-1 rounded text-[10px] font-semibold flex items-center justify-center gap-1 transition ${
+                  editMode ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title={t(lang, 'Modify the current image (keeps pose/layout)', 'Endre nåværende bilde (beholder positur)')}
+              >
+                <Wand2 className="w-3 h-3" />
+                {t(lang, 'Edit', 'Rediger')}
+              </button>
+            </div>
           </div>
         )}
 
@@ -439,7 +549,11 @@ export const Concept2DPanel: React.FC = () => {
             onClick={() => setSettingsModalOpen(true)}
             className="w-full py-1 px-2 rounded bg-amber-950/60 hover:bg-amber-900/60 border border-amber-700/60 text-amber-200 text-[10px] font-medium"
           >
-            Install BiRefNet AI (0.44 GB) in Settings for clean cutouts
+            {t(
+              lang,
+              'Install BiRefNet AI (0.44 GB) in Settings for clean cutouts',
+              'Installer BiRefNet AI (0,44 GB) i Innstillinger for rene utklipp'
+            )}
           </button>
         )}
 
@@ -464,14 +578,14 @@ export const Concept2DPanel: React.FC = () => {
             className="flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200"
           >
             {showAdvanced ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-            Advanced
+            {t(lang, 'Advanced', 'Avansert')}
           </button>
           {showAdvanced && (
             <div className="mt-1.5 space-y-2 rounded bg-slate-950/80 border border-slate-800 p-2">
               {isEditingMode && (
                 <label className="block space-y-0.5">
                   <div className="flex justify-between text-[10px] text-slate-400">
-                    <span>Edit strength (denoise)</span>
+                    <span>{t(lang, 'Edit strength (denoise)', 'Endringsstyrke (denoise)')}</span>
                     <span className="font-mono">{editStrength.toFixed(2)}</span>
                   </div>
                   <input
@@ -487,7 +601,7 @@ export const Concept2DPanel: React.FC = () => {
               )}
               <div className="grid grid-cols-2 gap-2">
                 <label className="space-y-0.5">
-                  <span className="text-[10px] text-slate-400">Steps ({steps})</span>
+                  <span className="text-[10px] text-slate-400">{t(lang, 'Steps', 'Steg')} ({steps})</span>
                   <input
                     type="range"
                     min={4}
@@ -498,12 +612,12 @@ export const Concept2DPanel: React.FC = () => {
                   />
                 </label>
                 <label className="space-y-0.5">
-                  <span className="text-[10px] text-slate-400">Seed (optional)</span>
+                  <span className="text-[10px] text-slate-400">{t(lang, 'Seed (optional)', 'Seed (valgfritt)')}</span>
                   <input
                     type="text"
                     value={seed}
                     onChange={(e) => setSeed(e.target.value)}
-                    placeholder="Random"
+                    placeholder={t(lang, 'Random', 'Tilfeldig')}
                     className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-[10px] text-slate-200"
                   />
                 </label>
@@ -518,24 +632,70 @@ export const Concept2DPanel: React.FC = () => {
           </div>
         )}
 
+        {isPackInstalled === false && (
+          <div className="rounded-lg border border-sky-800/70 bg-sky-950/40 p-2.5 space-y-1.5">
+            <p className="text-[10px] text-sky-100 leading-relaxed">
+              {t(
+                lang,
+                'Z-Image-Turbo (2D generator) is optional and not installed. You can drag & drop or import your own 2D image in the viewport — or install it in Settings.',
+                'Z-Image-Turbo (2D-generator) er valgfri og ikke installert ennå. Du kan dra inn eller importere eget 2D-bilde — eller installere den i Innstillinger.'
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSettingsModalOpen(true)}
+              className="w-full py-1.5 px-2.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-semibold transition"
+            >
+              {t(lang, 'Open Settings to Install Z-Image-Turbo', 'Åpne Innstillinger for å installere Z-Image-Turbo')}
+            </button>
+          </div>
+        )}
+
+        {editMode && referenceImage && (
+          <p className="text-[9px] text-slate-400 px-0.5 leading-snug">
+            {t(
+              lang,
+              'Edit mode keeps the current silhouette (best for textures/face/gear). For T-pose or new pose, select T-Pose + New.',
+              'Rediger beholder nåværende positur (best for farge/ansikt/utstyr). For T-pose eller ny positur: velg T-Pose + Nytt.'
+            )}
+          </p>
+        )}
+
+        {isPackInstalled === true && (
+          <p className="text-[9px] text-amber-300/90 px-0.5">
+            {t(
+              lang,
+              'Note: I only understand English prompts.',
+              'Obs: Modellen forstår kun engelsk (I only understand English).'
+            )}
+          </p>
+        )}
+
         {/* Chat input */}
         <div className="flex gap-1.5 items-end">
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
+            disabled={isPackInstalled === false}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
-                if (!isGenerating && isPackInstalled !== false) void handleSend()
+                if (!isGenerating && isPackInstalled === true) void handleSend()
               }
             }}
             rows={2}
             placeholder={
-              isEditingMode
-                ? 'Describe edit to this image (e.g. "red cloak, gold visor")...'
-                : 'Describe a new 2D concept image...'
+              isPackInstalled === false
+                ? t(
+                    lang,
+                    'Install optional Z-Image-Turbo in Settings to use chat, or import an image →',
+                    'Installer valgfrie Z-Image-Turbo i Innstillinger for å bruke chat, eller importer bilde →'
+                  )
+                : isEditingMode
+                ? 'I only understand English — describe edit (e.g. "red cloak, gold visor")...'
+                : 'I only understand English — describe a new 2D concept image...'
             }
-            className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500 resize-none"
+            className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500 resize-none disabled:opacity-50"
           />
           {isGenerating ? (
             <button
@@ -543,15 +703,21 @@ export const Concept2DPanel: React.FC = () => {
               onClick={() => void handleCancel()}
               className="px-2.5 py-2.5 rounded-lg bg-rose-950/80 hover:bg-rose-900 border border-rose-700/60 text-rose-200 text-[10px] font-medium shrink-0"
             >
-              Stop
+              {t(lang, 'Stop', 'Stopp')}
             </button>
           ) : (
             <button
               type="button"
-              disabled={isPackInstalled === false}
+              disabled={isPackInstalled !== true}
               onClick={() => void handleSend()}
               className="px-3 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center justify-center shrink-0 transition"
-              title={isEditingMode ? 'Edit current image' : 'Generate new image'}
+              title={
+                isPackInstalled !== true
+                  ? t(lang, 'Install Z-Image-Turbo in Settings first', 'Installer Z-Image-Turbo i Innstillinger først')
+                  : isEditingMode
+                  ? t(lang, 'Edit current image', 'Rediger nåværende bilde')
+                  : t(lang, 'Generate new image', 'Generer nytt bilde')
+              }
             >
               <Send className="w-4 h-4" />
             </button>

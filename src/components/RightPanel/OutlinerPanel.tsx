@@ -14,6 +14,7 @@ import {
 import { useEditorStore } from '../../store/useEditorStore'
 import { PrimitiveType } from '../../types/scene'
 import { PRIMITIVE_LABELS } from '../../utils/defaultModel'
+import { t } from '../../utils/i18n'
 
 interface OutlinerRowProps {
   nodeId: string
@@ -29,6 +30,7 @@ const OutlinerRow: React.FC<OutlinerRowProps> = ({ nodeId, depth }) => {
   const toggleVisibility = useEditorStore((s) => s.toggleVisibility)
   const toggleLock = useEditorStore((s) => s.toggleLock)
   const deleteSelected = useEditorStore((s) => s.deleteSelected)
+  const lang = useEditorStore((s) => s.settings.language)
 
   const [expanded, setExpanded] = useState(true)
   const [editing, setEditing] = useState(false)
@@ -112,7 +114,7 @@ const OutlinerRow: React.FC<OutlinerRowProps> = ({ nodeId, depth }) => {
               e.stopPropagation()
               toggleVisibility(nodeId)
             }}
-            title={node.visible ? 'Hide' : 'Show'}
+            title={node.visible ? t(lang, 'Hide', 'Skjul') : t(lang, 'Show', 'Vis')}
             className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white"
           >
             {node.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 text-slate-600" />}
@@ -122,7 +124,7 @@ const OutlinerRow: React.FC<OutlinerRowProps> = ({ nodeId, depth }) => {
               e.stopPropagation()
               toggleLock(nodeId)
             }}
-            title={node.locked ? 'Unlock' : 'Lock'}
+            title={node.locked ? t(lang, 'Unlock', 'Lås opp') : t(lang, 'Lock', 'Lås')}
             className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white"
           >
             {node.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3" />}
@@ -133,7 +135,7 @@ const OutlinerRow: React.FC<OutlinerRowProps> = ({ nodeId, depth }) => {
                 e.stopPropagation()
                 deleteSelected()
               }}
-              title="Delete"
+              title={t(lang, 'Delete', 'Slett')}
               className="p-0.5 rounded hover:bg-rose-900/60 text-slate-400 hover:text-rose-400"
             >
               <Trash2 className="w-3 h-3" />
@@ -156,6 +158,7 @@ const OutlinerRow: React.FC<OutlinerRowProps> = ({ nodeId, depth }) => {
 export const OutlinerPanel: React.FC = () => {
   const rootIds = useEditorStore((s) => s.rootIds)
   const addPrimitive = useEditorStore((s) => s.addPrimitive)
+  const lang = useEditorStore((s) => s.settings.language)
   const [menuOpen, setMenuOpen] = useState(false)
 
   const primitives: PrimitiveType[] = ['box', 'cylinder', 'sphere', 'cone', 'torus']
@@ -164,7 +167,7 @@ export const OutlinerPanel: React.FC = () => {
     <div className="flex flex-col h-[42%] min-h-[180px] border-b border-slate-800">
       <div className="px-2.5 py-2 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Scene Outliner
+          {t(lang, 'Scene Outliner', 'Scene-oversikt')}
         </span>
 
         <div className="relative">
@@ -173,7 +176,7 @@ export const OutlinerPanel: React.FC = () => {
             className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
           >
             <Plus className="w-3 h-3 text-sky-400" />
-            <span>Primitive</span>
+            <span>{t(lang, 'Primitive', 'Primitiv')}</span>
           </button>
 
           {menuOpen && (
@@ -198,7 +201,7 @@ export const OutlinerPanel: React.FC = () => {
       <div className="flex-1 overflow-y-auto py-1 bg-slate-950/40">
         {rootIds.length === 0 ? (
           <div className="p-4 text-center text-xs text-slate-500">
-            The scene is empty. Add a primitive or use the AI chat.
+            {t(lang, 'The scene is empty. Add a primitive or generate a 3D mesh.', 'Scenen er tom. Legg til en primitiv eller lag en 3D-modell.')}
           </div>
         ) : (
           rootIds.map((id) => <OutlinerRow key={id} nodeId={id} depth={0} />)

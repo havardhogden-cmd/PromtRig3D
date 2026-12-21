@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Download, X } from 'lucide-react'
 import { useEditorStore } from '../../store/useEditorStore'
 import { exportSceneToArrayBuffer } from '../../utils/exportUtils'
+import { t } from '../../utils/i18n'
 
 export const ExportModal: React.FC = () => {
   const open = useEditorStore((s) => s.exportModalOpen)
@@ -11,6 +12,8 @@ export const ExportModal: React.FC = () => {
   const rootIds = useEditorStore((s) => s.rootIds)
   const selectedIds = useEditorStore((s) => s.selectedIds)
   const addChatMessage = useEditorStore((s) => s.addChatMessage)
+  const activeProjectFolder = useEditorStore((s) => s.activeProjectFolder)
+  const lang = useEditorStore((s) => s.settings.language)
 
   const [format, setFormat] = useState<'glb' | 'fbx' | 'obj'>(defaultFormat)
   const [pivotBottomCenter, setPivotBottomCenter] = useState(true)
@@ -43,8 +46,9 @@ export const ExportModal: React.FC = () => {
         selectedOnly
       })
 
-      if (window.forge3d) {
-        const res = await window.forge3d.exportBinaryFile(buffer, defaultName, format)
+      if (window.promptrig3d) {
+        const defaultDir = activeProjectFolder ? `${activeProjectFolder}\\exports` : undefined
+        const res = await window.promptrig3d.exportBinaryFile(buffer, defaultName, format, defaultDir)
         if (res.error) {
           setError(res.error)
         } else if (!res.canceled) {
@@ -77,7 +81,9 @@ export const ExportModal: React.FC = () => {
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-100">Export 3D Model</h2>
+          <h2 className="text-sm font-semibold text-slate-100">
+            {t(lang, 'Export 3D Model', 'Eksporter 3D-modell')}
+          </h2>
           <button
             onClick={() => setOpen(false)}
             className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
@@ -88,7 +94,9 @@ export const ExportModal: React.FC = () => {
 
         <div className="p-4 space-y-4 text-xs">
           <div className="space-y-1.5">
-            <label className="block font-medium text-slate-300">Export Format</label>
+            <label className="block font-medium text-slate-300">
+              {t(lang, 'Export Format', 'Eksportformat')}
+            </label>
             <div className="grid grid-cols-3 gap-2">
               <button
                 onClick={() => setFormat('glb')}
@@ -136,10 +144,14 @@ export const ExportModal: React.FC = () => {
               />
               <div>
                 <div className="text-slate-200 font-medium">
-                  Set pivot point to bottom-center (0, 0, 0)
+                  {t(lang, 'Set pivot point to bottom-center (0, 0, 0)', 'Sett pivot-punkt nederst i midten (0, 0, 0)')}
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Places the bottom of the model exactly at the origin before export (ideal for game engines).
+                  {t(
+                    lang,
+                    'Places the bottom of the model exactly at the origin before export (ideal for game engines).',
+                    'Plasserer bunnen av modellen nøyaktig i origo før eksport (ideelt for spillmotorer).'
+                  )}
                 </div>
               </div>
             </label>
@@ -153,7 +165,11 @@ export const ExportModal: React.FC = () => {
                 className="rounded border-slate-700 bg-slate-900 text-sky-500 disabled:opacity-40"
               />
               <span className={selectedIds.length === 0 ? 'text-slate-500' : 'text-slate-200'}>
-                Export selected object only ({selectedIds.length} selected)
+                {t(
+                  lang,
+                  `Export selected object only (${selectedIds.length} selected)`,
+                  `Eksporter kun valgt objekt (${selectedIds.length} valgt)`
+                )}
               </span>
             </label>
           </div>
@@ -170,7 +186,7 @@ export const ExportModal: React.FC = () => {
             onClick={() => setOpen(false)}
             className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
           >
-            Cancel
+            {t(lang, 'Cancel', 'Avbryt')}
           </button>
           <button
             onClick={handleExport}
@@ -178,7 +194,11 @@ export const ExportModal: React.FC = () => {
             className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-medium text-white transition"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{exporting ? 'Exporting...' : `Export .${format.toUpperCase()}`}</span>
+            <span>
+              {exporting
+                ? t(lang, 'Exporting...', 'Eksporterer...')
+                : t(lang, `Export .${format.toUpperCase()}`, `Eksporter .${format.toUpperCase()}`)}
+            </span>
           </button>
         </div>
       </div>

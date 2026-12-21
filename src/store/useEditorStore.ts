@@ -49,7 +49,8 @@ interface SceneSnapshot {
   selectedIds: string[]
 }
 
-const SETTINGS_STORAGE_KEY = 'forge3d_studio_settings_v1'
+const SETTINGS_STORAGE_KEY = 'promptrig3d_settings_v2'
+const LEGACY_SETTINGS_KEY = 'forge3d_studio_settings_v1'
 const CHAT_SESSIONS_STORAGE_KEY = 'promptrig3d_chat_sessions_v1'
 
 function loadSavedChatSessions(): ChatSession[] {
@@ -73,6 +74,7 @@ function saveChatSessions(sessions: ChatSession[]): void {
 
 const DEFAULT_SETTINGS: AISettings = {
   provider: 'local3d',
+  language: 'en',
   stylePreset: 'stylized',
   meshDensity: 'balanced',
   comfyuiUrl: 'http://127.0.0.1:8188',
@@ -86,11 +88,14 @@ const DEFAULT_SETTINGS: AISettings = {
 
 function loadSavedSettings(): AISettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY)
+    const raw =
+      localStorage.getItem(SETTINGS_STORAGE_KEY) ??
+      localStorage.getItem(LEGACY_SETTINGS_KEY)
     if (!raw) return DEFAULT_SETTINGS
     const parsed = JSON.parse(raw) as Partial<AISettings>
     return {
       ...DEFAULT_SETTINGS,
+      language: parsed.language === 'no' ? 'no' : 'en',
       comfyuiUrl: parsed.comfyuiUrl ?? DEFAULT_SETTINGS.comfyuiUrl,
       effigyUrl: parsed.effigyUrl ?? DEFAULT_SETTINGS.effigyUrl,
       preferredLocal3DEngine:
@@ -183,6 +188,9 @@ export interface EditorState {
   importedGlbUrl: string | null
   importedGlbName: string | null
   phase2Assets: {
+    activeModelFile?: string | null
+    glbRefs?: string[]
+    fbxRefs?: string[]
     meshGlbUrl?: string
     riggedGlbUrl?: string
     animatedFbxUrl?: string
@@ -233,9 +241,12 @@ export interface EditorState {
   importGlbBufferToScene: (
     arrayBuffer: ArrayBuffer,
     name?: string,
-    opts?: { replaceScene?: boolean; kind?: 'mesh' | 'rigged' }
+    opts?: { replaceScene?: boolean; kind?: 'mesh' | 'rigged'; sourceModelFile?: string }
   ) => Promise<{ success: boolean; error?: string }>
   setPhase2Asset: (patch: {
+    activeModelFile?: string | null
+    glbRefs?: string[]
+    fbxRefs?: string[]
     meshGlbUrl?: string
     riggedGlbUrl?: string
     animatedFbxUrl?: string
@@ -768,14 +779,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
       const nextRootIds = opts?.replaceScene ? [rootNode.id] : [...state.rootIds, rootNode.id]
 
+      const sourceModelFile = opts?.sourceModelFile
+      const prevRefs = state.phase2Assets.glbRefs ?? []
+      const nextRefs = sourceModelFile
+        ? [sourceModelFile, ...prevRefs.filter((r) => r !== sourceModelFile)].slice(0, 20)
+        : prevRefs
+
       set({
         nodes: nextNodes,
         rootIds: nextRootIds,
         selectedIds: [rootNode.id],
         importedGlbUrl: blobUrl,
-        importedGlbName: `${name}.glb`,
+        importedGlbName: name.endsWith('.glb') ? name : `${name}.glb`,
         phase2Assets: {
           ...state.phase2Assets,
+          ...(sourceModelFile ? { activeModelFile: sourceModelFile, glbRefs: nextRefs } : {}),
           ...(opts?.kind === 'rigged' ? { riggedGlbUrl: blobUrl } : { meshGlbUrl: blobUrl })
         },
         hasUnsavedChanges: true
@@ -1186,7 +1204,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
     const recentProjects = upsertRecentProject(newProj)
     if (projectFolder) {
-      const api = window.promptrig3d ?? window.forge3d
+      const api = window.promptrig3d
       void api?.saveProjectToFolder(projectFolder, JSON.stringify(newProj, null, 2))
     }
     set({
@@ -1203,6 +1221,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedIds: starterScene.selectedIds,
       past: [],
       future: [],
+      importedGlbUrl: null,
+      importedGlbName: null,
+      phase2Assets: {},
       referenceImage: initialImage ?? null,
       concept2DHistory: initialImage ? [initialImage] : [],
       chatMessages: [welcomeMsg]
@@ -1215,6 +1236,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (project.scene.meshDensity && project.scene.meshDensity !== state.settings.meshDensity) {
       state.updateSettings({ meshDensity: project.scene.meshDensity })
     }
+    const savedActiveModel = project.phase2Assets?.activeModelFile ?? null
     set({
       activeProjectId: project.id,
       activeProjectName: project.name,
@@ -1229,6 +1251,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedIds: project.scene.rootIds.length > 0 ? [project.scene.rootIds[0]] : [],
       past: [],
       future: [],
+      importedGlbUrl: null,
+      importedGlbName: savedActiveModel ? savedActiveModel.split('/').pop() ?? null : null,
+      phase2Assets: {
+        activeModelFile: savedActiveModel,
+        glbRefs: project.phase2Assets?.glbRefs ?? [],
+        fbxRefs: project.phase2Assets?.fbxRefs ?? []
+      },
       referenceImage: project.concept2D?.referenceImage ?? null,
       concept2DHistory: project.concept2D?.historyImages ?? [],
       chatMessages:
@@ -1243,6 +1272,35 @@ export const useEditorStore = create<EditorState>((set, get) => ({
               }
             ]
     })
+
+    // Rehydrate saved 3D .glb from the project folder's models/ directory automatically!
+    const folder = project.projectFolder
+    const api = window.promptrig3d
+    if (folder && api?.readProjectAsset) {
+      void (async () => {
+        try {
+          let modelRel = savedActiveModel
+          if (!modelRel && api.listProjectAssets) {
+            const assets = await api.listProjectAssets(folder)
+            const latestGlb = assets.models.find((f) => /\.glb$/i.test(f))
+            if (latestGlb) modelRel = `models/${latestGlb}`
+          }
+          if (!modelRel) return
+          const filename = modelRel.split(/[/\\]/).pop()
+          if (!filename) return
+          const res = await api.readProjectAsset(folder, 'models', filename)
+          if (res.success && res.data && get().activeProjectId === project.id) {
+            await get().importGlbBufferToScene(res.data, filename, {
+              replaceScene: true,
+              sourceModelFile: `models/${filename}`
+            })
+            set({ hasUnsavedChanges: false })
+          }
+        } catch {
+          // Non-fatal if file was moved externally
+        }
+      })()
+    }
   },
 
   openProjectById: (id) => {
@@ -1260,6 +1318,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       .find((m) => m.role === 'assistant' && m.aiResponse?.builderCode)
       ?.aiResponse?.builderCode
 
+    // Strip bulky base64 PBR maps from project JSON when the source .glb is saved in models/
+    const persistNodes: Record<string, SceneNodeData> = {}
+    for (const [id, n] of Object.entries(state.nodes)) {
+      if (n.externalGeometryId && n.material && state.phase2Assets.activeModelFile) {
+        const {
+          mapDataUrl: _m,
+          roughnessMapDataUrl: _r,
+          metalnessMapDataUrl: _mt,
+          normalMapDataUrl: _n,
+          aoMapDataUrl: _ao,
+          ...restMat
+        } = n.material
+        persistNodes[id] = { ...n, material: restMat }
+      } else {
+        persistNodes[id] = n
+      }
+    }
+
     const proj: PromptRigProject = {
       version: 1,
       app: 'PromptRig3D',
@@ -1275,18 +1351,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         historyImages: state.concept2DHistory
       },
       scene: {
-        nodes: state.nodes,
+        nodes: persistNodes,
         rootIds: state.rootIds,
         meshDensity: state.settings.meshDensity || 'balanced',
         builderCode: latestCode
       },
       chatMessages: state.chatMessages,
-      phase2Assets: {}
+      phase2Assets: {
+        activeModelFile: state.phase2Assets.activeModelFile ?? null,
+        glbRefs: state.phase2Assets.glbRefs ?? [],
+        fbxRefs: state.phase2Assets.fbxRefs ?? []
+      }
     }
 
     const recentProjects = upsertRecentProject(proj)
     if (state.activeProjectFolder) {
-      const api = window.promptrig3d ?? window.forge3d
+      const api = window.promptrig3d
       void api?.saveProjectToFolder(state.activeProjectFolder, JSON.stringify(proj, null, 2))
     }
     set({
@@ -1312,7 +1392,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   deleteProjectFromHub: (id) => {
     const target = get().recentProjects.find((p) => p.id === id)
     if (target?.projectFolder) {
-      const api = window.promptrig3d ?? window.forge3d
+      const api = window.promptrig3d
       void api?.deleteProjectFolder(target.projectFolder)
     }
     const recentProjects = deleteRecentProject(id)

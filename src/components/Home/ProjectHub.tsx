@@ -12,6 +12,8 @@ import {
 } from 'lucide-react'
 import { useEditorStore } from '../../store/useEditorStore'
 import { getStepBadgeLabel, parseProjectFileJson } from '../../utils/projectManager'
+import { t } from '../../utils/i18n'
+import { LanguageToggle } from '../Toolbar/LanguageToggle'
 
 export const ProjectHub: React.FC = () => {
   const localEngineHealth = useEditorStore((s) => s.localEngineHealth)
@@ -23,6 +25,8 @@ export const ProjectHub: React.FC = () => {
   const renameProjectInHub = useEditorStore((s) => s.renameProjectInHub)
   const setSettingsModalOpen = useEditorStore((s) => s.setSettingsModalOpen)
   const openSettingsForProvider = useEditorStore((s) => s.openSettingsForProvider)
+  const settings = useEditorStore((s) => s.settings)
+  const lang = settings.language
 
   const [projectName, setProjectName] = useState('New 3D Project')
   const [hubError, setHubError] = useState<string | null>(null)
@@ -37,13 +41,24 @@ export const ProjectHub: React.FC = () => {
     const reader = new FileReader()
     reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        const api = window.promptrig3d ?? window.forge3d
+        const api = window.promptrig3d
         if (!api?.chooseProjectFolder) {
           setHubError('Run inside the desktop app to choose a project folder.')
           return
         }
         const chosen = await api.chooseProjectFolder(projectName || 'New_3D_Project')
         if (chosen.canceled || !chosen.folderPath) return
+        // Copy imported image into the project folder's concepts/ directory
+        if (api.saveProjectAsset) {
+          try {
+            const resp = await fetch(reader.result)
+            const buf = await resp.arrayBuffer()
+            const safeExt = file.name.split('.').pop()?.replace(/[^a-z0-9]/gi, '') || 'png'
+            await api.saveProjectAsset(chosen.folderPath, 'concepts', `imported_${Date.now()}.${safeExt}`, buf)
+          } catch {
+            // Non-fatal
+          }
+        }
         setHubError(null)
         createNewProject({
           name: projectName,
@@ -58,14 +73,18 @@ export const ProjectHub: React.FC = () => {
 
   const handleOpenProjectFile = async () => {
     setHubError(null)
-    if (window.forge3d) {
-      const res = await window.forge3d.openProject()
+    if (window.promptrig3d) {
+      const res = await window.promptrig3d.openProject()
       if (res.canceled) return
       if (res.content) {
         const parsed = parseProjectFileJson(res.content)
         if (!parsed.project) {
           setHubError(parsed.error || 'Invalid project file.')
           return
+        }
+        if (res.filePath) {
+          const dir = res.filePath.replace(/[/\\][^/\\]+$/, '')
+          if (dir) parsed.project.projectFolder = dir
         }
         openProjectObject(parsed.project)
         return
@@ -151,13 +170,15 @@ export const ProjectHub: React.FC = () => {
             ))}
           </div>
 
+          <LanguageToggle />
+
           <button
             type="button"
             onClick={() => setSettingsModalOpen(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition"
           >
             <Settings className="w-3.5 h-3.5" />
-            <span>Settings</span>
+            <span>{t(lang, 'Settings', 'Innstillinger')}</span>
           </button>
         </div>
       </header>
@@ -169,13 +190,21 @@ export const ProjectHub: React.FC = () => {
           <section className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h1 className="text-lg font-semibold text-slate-100">New Project</h1>
+                <h1 className="text-lg font-semibold text-slate-100">
+                  {t(lang, 'New Project', 'Nytt prosjekt')}
+                </h1>
                 <p className="text-xs text-slate-400">
-                  Choose a project name and how to start your workflow.
+                  {t(
+                    lang,
+                    'Choose a project name and how to start your workflow.',
+                    'Velg prosjektnavn og hvordan du vil starte.'
+                  )}
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <label className="text-xs text-slate-400 shrink-0">Project name:</label>
+                <label className="text-xs text-slate-400 shrink-0">
+                  {t(lang, 'Project name:', 'Prosjektnavn:')}
+                </label>
                 <input
                   type="text"
                   value={projectName}
@@ -196,7 +225,7 @@ export const ProjectHub: React.FC = () => {
               <button
                 type="button"
                 onClick={async () => {
-                  const api = window.promptrig3d ?? window.forge3d
+                  const api = window.promptrig3d
                   if (!api?.chooseProjectFolder) {
                     setHubError('Run inside the desktop app to choose a project folder.')
                     return
@@ -215,16 +244,22 @@ export const ProjectHub: React.FC = () => {
                 <div className="w-9 h-9 rounded-lg bg-sky-600/20 border border-sky-500/40 flex items-center justify-center text-sky-400 group-hover:bg-sky-600/30">
                   <Image className="w-4 h-4" />
                 </div>
-                <div className="text-sm font-semibold text-slate-100">Start with 2D Concept</div>
+                <div className="text-sm font-semibold text-slate-100">
+                  {t(lang, 'Start with 2D Concept', 'Start med 2D-konsept')}
+                </div>
                 <div className="text-[11px] text-slate-400">
-                  Choose a project folder on disk and start at Step 1 (2D generation).
+                  {t(
+                    lang,
+                    'Choose a project folder on disk and start at Step 1 (2D generation or import).',
+                    'Velg prosjektmappe på disk og start på Steg 1 (2D-generering eller import).'
+                  )}
                 </div>
               </button>
 
               <button
                 type="button"
                 onClick={async () => {
-                  const api = window.promptrig3d ?? window.forge3d
+                  const api = window.promptrig3d
                   if (!api?.chooseProjectFolder) {
                     setHubError('Run inside the desktop app to choose a project folder.')
                     return
@@ -243,9 +278,15 @@ export const ProjectHub: React.FC = () => {
                 <div className="w-9 h-9 rounded-lg bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 group-hover:bg-indigo-600/30">
                   <Box className="w-4 h-4" />
                 </div>
-                <div className="text-sm font-semibold text-slate-100">Start at 3D Mesh</div>
+                <div className="text-sm font-semibold text-slate-100">
+                  {t(lang, 'Start at 3D Mesh', 'Start med 3D-modell')}
+                </div>
                 <div className="text-[11px] text-slate-400">
-                  Choose a project folder on disk and open Step 2 (Trellis 2 + Hi3D v1.0).
+                  {t(
+                    lang,
+                    'Choose a project folder on disk and open Step 2 (TRELLIS.2 PBR).',
+                    'Velg prosjektmappe på disk og åpne Steg 2 (TRELLIS.2 PBR).'
+                  )}
                 </div>
               </button>
 
@@ -257,9 +298,15 @@ export const ProjectHub: React.FC = () => {
                 <div className="w-9 h-9 rounded-lg bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 group-hover:bg-emerald-600/30">
                   <ImagePlus className="w-4 h-4" />
                 </div>
-                <div className="text-sm font-semibold text-slate-100">Import Reference Image</div>
+                <div className="text-sm font-semibold text-slate-100">
+                  {t(lang, 'Import Reference Image', 'Importer referansebilde')}
+                </div>
                 <div className="text-[11px] text-slate-400">
-                  Choose an image from disk and start a new project on Step 1 with it loaded.
+                  {t(
+                    lang,
+                    'Choose an image from disk and start a new project on Step 1 with it loaded.',
+                    'Velg et bilde fra disk og start et nytt prosjekt på Steg 1 med bildet klart.'
+                  )}
                 </div>
               </button>
 
@@ -272,10 +319,14 @@ export const ProjectHub: React.FC = () => {
                   <FolderOpen className="w-4 h-4" />
                 </div>
                 <div className="text-sm font-semibold text-slate-100">
-                  Open Project File (.prig.json)
+                  {t(lang, 'Open Project File (.prig.json)', 'Åpne prosjektfil (.prig.json)')}
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Load a saved PromptRig3D project from disk.
+                  {t(
+                    lang,
+                    'Load a saved PromptRig3D project from disk.',
+                    'Last inn et lagret PromptRig3D-prosjekt fra disk.'
+                  )}
                 </div>
               </button>
             </div>
@@ -286,7 +337,7 @@ export const ProjectHub: React.FC = () => {
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
                 <Clock className="w-4 h-4 text-slate-400" />
-                <span>Recent Projects ({recentProjects.length})</span>
+                <span>{t(lang, `Recent Projects (${recentProjects.length})`, `Nylige prosjekter (${recentProjects.length})`)}</span>
               </h2>
             </div>
 
@@ -294,7 +345,11 @@ export const ProjectHub: React.FC = () => {
               <div className="p-8 rounded-xl bg-slate-900/50 border border-dashed border-slate-800 text-center space-y-2">
                 <Plus className="w-6 h-6 text-slate-600 mx-auto" />
                 <div className="text-xs text-slate-400">
-                  No saved projects yet. Choose one of the cards above to get started!
+                  {t(
+                    lang,
+                    'No saved projects yet. Choose one of the cards above to get started!',
+                    'Ingen lagrede prosjekter ennå. Velg et av kortene over for å komme i gang!'
+                  )}
                 </div>
               </div>
             ) : (
@@ -326,7 +381,7 @@ export const ProjectHub: React.FC = () => {
                           <Box className="w-8 h-8 text-slate-700" />
                         )}
                         <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-[10px] font-medium text-sky-300">
-                          {getStepBadgeLabel(proj.activeStep)}
+                          {getStepBadgeLabel(proj.activeStep, lang)}
                         </span>
                       </div>
 
@@ -361,7 +416,7 @@ export const ProjectHub: React.FC = () => {
                             </div>
                           )}
                           <div className="text-[10px] text-slate-500 mt-0.5">
-                            Last modified: {updatedStr}
+                            {t(lang, 'Last modified:', 'Sist endret:')} {updatedStr}
                           </div>
                           {proj.projectFolder && (
                             <div
@@ -379,16 +434,16 @@ export const ProjectHub: React.FC = () => {
                             onClick={() => openProjectById(proj.id)}
                             className="flex-1 py-1 px-2 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium transition"
                           >
-                            Open
+                            {t(lang, 'Open', 'Åpne')}
                           </button>
                           {proj.projectFolder && (
                             <button
                               type="button"
                               onClick={() => {
-                                const api = window.promptrig3d ?? window.forge3d
+                                const api = window.promptrig3d
                                 void api?.openProjectFolder(proj.projectFolder!)
                               }}
-                              title="Open project folder"
+                              title={t(lang, 'Open project folder', 'Åpne prosjektmappe')}
                               className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
                             >
                               <FolderOpen className="w-3 h-3" />
@@ -400,7 +455,7 @@ export const ProjectHub: React.FC = () => {
                               setRenamingId(proj.id)
                               setRenameValue(proj.name)
                             }}
-                            title="Rename"
+                            title={t(lang, 'Rename', 'Gi nytt navn')}
                             className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
                           >
                             <Edit3 className="w-3 h-3" />
@@ -409,13 +464,21 @@ export const ProjectHub: React.FC = () => {
                             type="button"
                             onClick={() => {
                               const warningMsg = proj.projectFolder
-                                ? `WARNING: Permanently delete project "${proj.name}" and its ENTIRE folder on disk?\n\n${proj.projectFolder}\n\nThis cannot be undone.`
-                                : `WARNING: Permanently delete project "${proj.name}"? This cannot be undone.`
+                                ? t(
+                                    lang,
+                                    `WARNING: Permanently delete project "${proj.name}" and its ENTIRE folder on disk?\n\n${proj.projectFolder}\n\nThis cannot be undone.`,
+                                    `ADVARSEL: Slette prosjektet "${proj.name}" og HELE mappen permanent fra disken?\n\n${proj.projectFolder}\n\nDette kan ikke angres.`
+                                  )
+                                : t(
+                                    lang,
+                                    `WARNING: Permanently delete project "${proj.name}"? This cannot be undone.`,
+                                    `ADVARSEL: Slette prosjektet "${proj.name}" permanent? Dette kan ikke angres.`
+                                  )
                               if (window.confirm(warningMsg)) {
                                 deleteProjectFromHub(proj.id)
                               }
                             }}
-                            title="Permanently delete project & folder"
+                            title={t(lang, 'Permanently delete project & folder', 'Slett prosjekt og mappe permanent')}
                             className="p-1.5 rounded bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 transition"
                           >
                             <Trash2 className="w-3 h-3" />

@@ -13,6 +13,7 @@ export type Local3DPackId =
   | 'img2d-birefnet'
   | 'mesh-trellis2'
   | 'mesh-pixal3d'
+  | 'refiner-direct3dv3'
   | 'refiner-hi3d'
   | 'rig-mia'
   | 'anim-hymotion'
@@ -23,6 +24,8 @@ export interface Local3DPackFileSpec {
   approxMb: number
 }
 
+export type Local3DPackRequirement = 'required' | 'recommended' | 'optional' | 'coming_soon'
+
 export interface Local3DPackDefinition {
   id: Local3DPackId
   title: string
@@ -31,6 +34,9 @@ export interface Local3DPackDefinition {
   estimatedSizeGb: number
   vramRequiredGb: number
   requiresCore: boolean
+  requirement: Local3DPackRequirement
+  installable: boolean
+  stepLabel: string
   ownedPaths: string[]
   downloadFiles?: Local3DPackFileSpec[]
   category: 'core' | 'img2d' | 'mesh' | 'refiner' | 'rig' | 'anim'
@@ -48,6 +54,7 @@ export interface Local3DStorageInfo {
   usedGb: number
   diskFreeGb: number | null
   isCustom: boolean
+  isPortableDir?: boolean
   packSizesGb: Partial<Record<Local3DPackId, number>>
 }
 
@@ -75,74 +82,71 @@ export interface Local3DInstallProgress {
 export const LOCAL_3D_PACKS: Local3DPackDefinition[] = [
   {
     id: 'comfyui-core',
-    title: 'Local 3D Engine (Base Pack)',
-    description: 'Required for local generation. Runs silently in the background on your GPU.',
+    title: 'Local 3D Engine (ComfyUI Base)',
+    description: 'The background GPU engine that runs all local AI models (starts and stops automatically with the app).',
     technicalName: 'ComfyUI 0.42+ · CUDA 12.8 / Python 3.12',
     estimatedSizeGb: 5.5,
     vramRequiredGb: 0,
     requiresCore: false,
+    requirement: 'required',
+    installable: true,
+    stepLabel: 'Engine',
     ownedPaths: ['ComfyUI', 'python_embeded', 'run_nvidia_gpu.bat', 'core-manifest.json'],
     category: 'core'
   },
   {
-    id: 'img2d-zimage',
-    title: 'Step 1 – Generate 2D Images Locally',
-    description: 'Generates fast 1:1 concept images on your PC, ready for Image → 3D.',
-    technicalName: 'Z-Image-Turbo (INT8 + Qwen3-4B FP8) · ComfyUI',
-    estimatedSizeGb: 11.3,
-    vramRequiredGb: 8.0,
-    requiresCore: true,
-    ownedPaths: [
-      'ComfyUI/models/diffusion_models/z_image_turbo_int8_convrot.safetensors',
-      'ComfyUI/models/text_encoders/qwen_3_4b_fp8_mixed.safetensors',
-      'ComfyUI/models/vae/ae.safetensors'
-    ],
-    downloadFiles: [
-      {
-        url: 'https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/diffusion_models/z_image_turbo_int8_convrot.safetensors',
-        relativePath: 'ComfyUI/models/diffusion_models/z_image_turbo_int8_convrot.safetensors',
-        approxMb: 5914
-      },
-      {
-        url: 'https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors',
-        relativePath: 'ComfyUI/models/text_encoders/qwen_3_4b_fp8_mixed.safetensors',
-        approxMb: 5371
-      },
-      {
-        url: 'https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors',
-        relativePath: 'ComfyUI/models/vae/ae.safetensors',
-        approxMb: 320
-      }
-    ],
-    category: 'img2d'
-  },
-  {
-    id: 'img2d-birefnet',
-    title: 'Step 1 – AI Background Removal (Recommended)',
+    id: 'mesh-pixal3d',
+    title: 'Pixal3D – Pixel-Aligned 3D + PBR (Primary)',
     description:
-      'Official ComfyUI BiRefNet model for clean cutouts: removes white gaps between legs & floor shadows while keeping shiny armor intact.',
-    technicalName: 'BiRefNet (Native ComfyUI nodes) · ~0.44 GB',
-    estimatedSizeGb: 0.44,
-    vramRequiredGb: 2.0,
+      'Best default image-to-3D model: explicit pixel-to-3D projection for crisp eyes, beard, face, and clothing with full 2K/4K PBR textures. Includes shared TRELLIS.2 VAEs (zero custom nodes!).',
+    technicalName: 'Pixal3D INT8 + DINOv3-L NAF + Shared VAEs · Comfy-Org',
+    estimatedSizeGb: 8.2,
+    vramRequiredGb: 9.0,
     requiresCore: true,
-    ownedPaths: ['ComfyUI/models/background_removal/birefnet.safetensors'],
+    requirement: 'required',
+    installable: true,
+    stepLabel: 'Step 2',
+    ownedPaths: [
+      'ComfyUI/models/diffusion_models/pixal3d_int8_convrot.safetensors',
+      'ComfyUI/models/clip_vision/dino_v3_L_naf_fp32.safetensors',
+      'ComfyUI/models/vae/trellis_2_shape_vae_bf16.safetensors',
+      'ComfyUI/models/vae/trellis_2_texture_vae_bf16.safetensors'
+    ],
     downloadFiles: [
       {
-        url: 'https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors',
-        relativePath: 'ComfyUI/models/background_removal/birefnet.safetensors',
-        approxMb: 444
+        url: 'https://huggingface.co/Comfy-Org/Pixal3D/resolve/main/diffusion_models/pixal3d_int8_convrot.safetensors',
+        relativePath: 'ComfyUI/models/diffusion_models/pixal3d_int8_convrot.safetensors',
+        approxMb: 5326
+      },
+      {
+        url: 'https://huggingface.co/Comfy-Org/Pixal3D/resolve/main/clip_vision/dino_v3_L_naf_fp32.safetensors',
+        relativePath: 'ComfyUI/models/clip_vision/dino_v3_L_naf_fp32.safetensors',
+        approxMb: 1159
+      },
+      {
+        url: 'https://huggingface.co/Comfy-Org/TRELLIS.2/resolve/main/vae/trellis_2_shape_vae_bf16.safetensors',
+        relativePath: 'ComfyUI/models/vae/trellis_2_shape_vae_bf16.safetensors',
+        approxMb: 1045
+      },
+      {
+        url: 'https://huggingface.co/Comfy-Org/TRELLIS.2/resolve/main/vae/trellis_2_texture_vae_bf16.safetensors',
+        relativePath: 'ComfyUI/models/vae/trellis_2_texture_vae_bf16.safetensors',
+        approxMb: 905
       }
     ],
-    category: 'img2d'
+    category: 'mesh'
   },
   {
     id: 'mesh-trellis2',
-    title: 'Step 2 – Image → 3D Mesh',
-    description: 'Converts a 2D image into a 3D mesh (recommended for 12 GB VRAM).',
-    technicalName: 'Trellis 2 (INT8 + DINOv3 + Shape/Texture VAE)',
-    estimatedSizeGb: 7.9,
+    title: 'TRELLIS.2 – Alternative Image → 3D',
+    description: 'Optional alternative image-to-3D model (shares VAEs with Pixal3D). You can safely remove this if you only use Pixal3D (~6.1 GB saved).',
+    technicalName: 'Trellis 2 (INT8 + DINOv3 + Shared VAEs)',
+    estimatedSizeGb: 6.1,
     vramRequiredGb: 8.0,
     requiresCore: true,
+    requirement: 'optional',
+    installable: true,
+    stepLabel: 'Step 2',
     ownedPaths: [
       'ComfyUI/models/diffusion_models/trellis_2_int8_convrot.safetensors',
       'ComfyUI/models/clip_vision/dino_v3_vit_l.safetensors',
@@ -174,25 +178,111 @@ export const LOCAL_3D_PACKS: Local3DPackDefinition[] = [
     category: 'mesh'
   },
   {
-    id: 'mesh-pixal3d',
-    title: 'Image → 3D Mesh (Alternative)',
-    description: 'Alternative image-to-3D model for extra-faithful geometry.',
-    technicalName: 'Pixal3D',
-    estimatedSizeGb: 4.2,
+    id: 'img2d-birefnet',
+    title: 'AI Background Removal (BiRefNet)',
+    description:
+      'Cleanly cuts out characters, shadows, and gaps between legs without eating shiny armor or gray skin.',
+    technicalName: 'BiRefNet (Native ComfyUI nodes) · ~0.44 GB',
+    estimatedSizeGb: 0.44,
+    vramRequiredGb: 2.0,
+    requiresCore: true,
+    requirement: 'recommended',
+    installable: true,
+    stepLabel: 'Step 1 & 2',
+    ownedPaths: ['ComfyUI/models/background_removal/birefnet.safetensors'],
+    downloadFiles: [
+      {
+        url: 'https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors',
+        relativePath: 'ComfyUI/models/background_removal/birefnet.safetensors',
+        approxMb: 444
+      }
+    ],
+    category: 'img2d'
+  },
+  {
+    id: 'img2d-zimage',
+    title: '2D Concept Generator (Z-Image-Turbo)',
+    description:
+      'Optional. Generates and edits 2D concept images locally from English text prompts. Skip if you import your own artwork or renders.',
+    technicalName: 'Z-Image-Turbo (INT8 + Qwen3-4B FP8) · ComfyUI',
+    estimatedSizeGb: 11.3,
     vramRequiredGb: 8.0,
     requiresCore: true,
-    ownedPaths: ['ComfyUI/custom_nodes/ComfyUI-Pixal3D', 'ComfyUI/models/pixal3d'],
-    category: 'mesh'
+    requirement: 'optional',
+    installable: true,
+    stepLabel: 'Step 1',
+    ownedPaths: [
+      'ComfyUI/models/diffusion_models/z_image_turbo_int8_convrot.safetensors',
+      'ComfyUI/models/text_encoders/qwen_3_4b_fp8_mixed.safetensors',
+      'ComfyUI/models/vae/ae.safetensors'
+    ],
+    downloadFiles: [
+      {
+        url: 'https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/diffusion_models/z_image_turbo_int8_convrot.safetensors',
+        relativePath: 'ComfyUI/models/diffusion_models/z_image_turbo_int8_convrot.safetensors',
+        approxMb: 5914
+      },
+      {
+        url: 'https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors',
+        relativePath: 'ComfyUI/models/text_encoders/qwen_3_4b_fp8_mixed.safetensors',
+        approxMb: 5371
+      },
+      {
+        url: 'https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors',
+        relativePath: 'ComfyUI/models/vae/ae.safetensors',
+        approxMb: 320
+      }
+    ],
+    category: 'img2d'
+  },
+  {
+    id: 'refiner-direct3dv3',
+    title: 'Direct3D-V3 1.1 Geometry Refiner (INT8)',
+    description:
+      'Sharpens faces, buckles, hair, straps, and weapon edges on top of TRELLIS.2 using native ComfyUI nodes (zero custom nodes needed). Optimized INT8 weights for 12 GB VRAM.',
+    technicalName: 'Direct3D-V3 1.1 INT8 (512 + 1024 + DINOv3 ViT-H) · Comfy-Org',
+    estimatedSizeGb: 4.5,
+    vramRequiredGb: 9.0,
+    requiresCore: true,
+    requirement: 'optional',
+    installable: true,
+    stepLabel: 'Step 2',
+    ownedPaths: [
+      'ComfyUI/models/diffusion_models/direct3d_v3_1.1_512_int8_convrot.safetensors',
+      'ComfyUI/models/diffusion_models/direct3d_v3_1.1_1024_int8_convrot.safetensors',
+      'ComfyUI/models/clip_vision/dino_v3_vit_h_bf16.safetensors'
+    ],
+    downloadFiles: [
+      {
+        url: 'https://huggingface.co/Comfy-Org/Direct3D-v3/resolve/main/diffusion_models/direct3d_v3_1.1_512_int8_convrot.safetensors',
+        relativePath: 'ComfyUI/models/diffusion_models/direct3d_v3_1.1_512_int8_convrot.safetensors',
+        approxMb: 1509
+      },
+      {
+        url: 'https://huggingface.co/Comfy-Org/Direct3D-v3/resolve/main/diffusion_models/direct3d_v3_1.1_1024_int8_convrot.safetensors',
+        relativePath: 'ComfyUI/models/diffusion_models/direct3d_v3_1.1_1024_int8_convrot.safetensors',
+        approxMb: 1509
+      },
+      {
+        url: 'https://huggingface.co/Comfy-Org/Direct3D-v3/resolve/main/clip_vision/dino_v3_vit_h_bf16.safetensors',
+        relativePath: 'ComfyUI/models/clip_vision/dino_v3_vit_h_bf16.safetensors',
+        approxMb: 1603
+      }
+    ],
+    category: 'refiner'
   },
   {
     id: 'refiner-hi3d',
-    title: 'Step 2/3 – Hi3D v1.0 Geometry Refiner',
+    title: 'Hi3D v1.0 Geometry Refiner',
     description:
-      'Refines a coarse mesh (e.g. from Trellis 2) using the matching reference image across a multi-pass Sparc3D ladder (512³ fp16 safe · 1024³ fp8 best on 12 GB).',
-    technicalName: 'Hi3D v1.0 (Sparc3D) · Official Safetensors (transformer_512 + transformer_1024 + VAE)',
+      'Multi-pass Sparc3D refiner that sharpens fine geometry on a base mesh. Pending ComfyUI custom node integration (Aero-Ex-ComfyUI-Hi3D).',
+    technicalName: 'Hi3D v1.0 (Sparc3D) · Pending custom nodes',
     estimatedSizeGb: 7.8,
     vramRequiredGb: 9.0,
     requiresCore: true,
+    requirement: 'coming_soon',
+    installable: false,
+    stepLabel: 'Step 2/3',
     ownedPaths: [
       'ComfyUI/models/diffusion_models/hi3d/hi3d_transformer_512.safetensors',
       'ComfyUI/models/diffusion_models/hi3d/hi3d_transformer_1024.safetensors',
@@ -219,23 +309,29 @@ export const LOCAL_3D_PACKS: Local3DPackDefinition[] = [
   },
   {
     id: 'rig-mia',
-    title: 'Step 4 – Auto-Skeleton (Rigging)',
-    description: 'Automatically places a skeleton inside a character so it can move.',
-    technicalName: 'MIA – Make It Animatable',
+    title: 'Auto-Rigging (MIA – Make It Animatable)',
+    description: 'Automatically places a skeleton and skin weights inside a character mesh. Not tested or wired yet.',
+    technicalName: 'MIA – Make It Animatable · Coming soon',
     estimatedSizeGb: 2.8,
     vramRequiredGb: 6.0,
     requiresCore: true,
+    requirement: 'coming_soon',
+    installable: false,
+    stepLabel: 'Step 4',
     ownedPaths: ['ComfyUI/custom_nodes/ComfyUI-MIA', 'ComfyUI/models/mia'],
     category: 'rig'
   },
   {
     id: 'anim-hymotion',
-    title: 'Step 5 – Text → Motion (Animation)',
-    description: 'Generates walk, jump, and game animations from simple text.',
-    technicalName: 'HY-Motion 1.0 Lite',
+    title: 'Text → Animation (HY-Motion 1.0 Lite)',
+    description: 'Generates walk, idle, and attack animations from simple English text. Not tested or wired yet.',
+    technicalName: 'HY-Motion 1.0 Lite · Coming soon',
     estimatedSizeGb: 3.4,
     vramRequiredGb: 7.0,
     requiresCore: true,
+    requirement: 'coming_soon',
+    installable: false,
+    stepLabel: 'Step 5',
     ownedPaths: ['ComfyUI/custom_nodes/ComfyUI-HYMotion', 'ComfyUI/models/hymotion'],
     category: 'anim'
   }
@@ -278,21 +374,71 @@ function getConfigFilePath(): string {
   return path.join(app.getPath('userData'), CONFIG_FILE_NAME)
 }
 
-export function getDefaultLocal3DDir(): string {
-  return path.join(app.getPath('userData'), 'local-3d-engine')
+function getPortableLocal3DDir(): string {
+  if (app.isPackaged) {
+    const exeDir = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(app.getPath('exe'))
+    return path.join(exeDir, 'local-3d-engine')
+  }
+  return path.join(app.getAppPath(), 'local-3d-engine')
 }
 
-export async function getConfiguredLocal3DDir(): Promise<{ path: string; isCustom: boolean }> {
+function isDirectoryWritable(dirPath: string): boolean {
+  try {
+    fsSync.mkdirSync(dirPath, { recursive: true })
+    const probe = path.join(dirPath, `.write_probe_${Date.now()}`)
+    fsSync.writeFileSync(probe, 'ok')
+    fsSync.unlinkSync(probe)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function getDefaultLocal3DDir(): { path: string; isPortableDir: boolean } {
+  const userDataDir = path.join(app.getPath('userData'), 'local-3d-engine')
+  const portableCandidate = getPortableLocal3DDir()
+
+  // Preserve an existing sibling portable folder inside the program/app folder
+  if (fsSync.existsSync(portableCandidate)) {
+    return { path: portableCandidate, isPortableDir: true }
+  }
+
+  // Keep existing AppData install if already present (so we never strand installed weights)
+  if (
+    fsSync.existsSync(path.join(userDataDir, 'installed-packs.json')) ||
+    fsSync.existsSync(path.join(userDataDir, 'ComfyUI'))
+  ) {
+    return { path: userDataDir, isPortableDir: false }
+  }
+
+  // Prefer storing ComfyUI + models right inside the program/app folder if writable!
+  const appBaseDir = path.dirname(portableCandidate)
+  const lowerBaseDir = appBaseDir.toLowerCase()
+  const inProgramFiles =
+    lowerBaseDir.includes('\\program files\\') || lowerBaseDir.includes('\\program files (x86)\\')
+  if (!inProgramFiles && isDirectoryWritable(appBaseDir)) {
+    return { path: portableCandidate, isPortableDir: true }
+  }
+
+  return { path: userDataDir, isPortableDir: false }
+}
+
+export async function getConfiguredLocal3DDir(): Promise<{
+  path: string
+  isCustom: boolean
+  isPortableDir: boolean
+}> {
   try {
     const raw = await fs.readFile(getConfigFilePath(), 'utf-8')
     const parsed = JSON.parse(raw) as { customStoragePath?: string }
     if (parsed.customStoragePath && parsed.customStoragePath.trim()) {
-      return { path: path.resolve(parsed.customStoragePath.trim()), isCustom: true }
+      return { path: path.resolve(parsed.customStoragePath.trim()), isCustom: true, isPortableDir: false }
     }
   } catch {
     // Use default
   }
-  return { path: getDefaultLocal3DDir(), isCustom: false }
+  const def = getDefaultLocal3DDir()
+  return { path: def.path, isCustom: false, isPortableDir: def.isPortableDir }
 }
 
 async function setConfiguredLocal3DDir(customPath: string): Promise<void> {
@@ -381,7 +527,7 @@ function sendInstallProgress(
 }
 
 export async function getLocal3DStorageInfo(): Promise<Local3DStorageInfo> {
-  const { path: rootDir, isCustom } = await getConfiguredLocal3DDir()
+  const { path: rootDir, isCustom, isPortableDir } = await getConfiguredLocal3DDir()
   await fs.mkdir(rootDir, { recursive: true })
   const usedBytes = await getPathSizeBytes(rootDir)
   const diskFreeGb = await getDiskFreeGb(rootDir)
@@ -405,6 +551,7 @@ export async function getLocal3DStorageInfo(): Promise<Local3DStorageInfo> {
     usedGb: Math.round((usedBytes / 1024 ** 3) * 100) / 100,
     diskFreeGb,
     isCustom,
+    isPortableDir,
     packSizesGb
   }
 }
@@ -422,7 +569,13 @@ export async function openLocal3DFolder(): Promise<{ success: boolean; error?: s
 
 export async function chooseLocal3DFolder(
   win: BrowserWindow | null
-): Promise<{ canceled: boolean; path?: string; usedGb?: number; isCustom?: boolean }> {
+): Promise<{
+  canceled: boolean
+  path?: string
+  usedGb?: number
+  isCustom?: boolean
+  isPortableDir?: boolean
+}> {
   const current = await getConfiguredLocal3DDir()
   const opts: Electron.OpenDialogOptions = {
     title: 'Choose storage folder for local 3D engine & models',
@@ -441,7 +594,8 @@ export async function chooseLocal3DFolder(
     canceled: false,
     path: info.path,
     usedGb: info.usedGb,
-    isCustom: info.isCustom
+    isCustom: info.isCustom,
+    isPortableDir: info.isPortableDir
   }
 }
 
@@ -518,35 +672,10 @@ export async function getLocal3DEngineStatus(
   }
 }
 
-async function ejectOllamaFromVram(ollamaUrl = 'http://127.0.0.1:11434'): Promise<void> {
-  try {
-    const base = ollamaUrl.replace(/\/+$/, '')
-    const psRes = await fetch(`${base}/api/ps`, { signal: AbortSignal.timeout(2000) })
-    if (!psRes.ok) return
-    const psJson = (await psRes.json()) as { models?: Array<{ name?: string }> }
-    for (const m of psJson.models ?? []) {
-      if (!m.name) continue
-      await fetch(`${base}/api/generate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: m.name, keep_alive: 0 }),
-        signal: AbortSignal.timeout(3000)
-      }).catch(() => {})
-    }
-  } catch {
-    // Ollama not running
-  }
-}
-
 export async function startLocal3DEngine(opts?: {
   comfyuiUrl?: string
-  ejectOllama?: boolean
-  ollamaUrl?: string
 }): Promise<{ success: boolean; running: boolean; external?: boolean; error?: string }> {
   const comfyuiUrl = opts?.comfyuiUrl || 'http://127.0.0.1:8188'
-  if (opts?.ejectOllama !== false) {
-    await ejectOllamaFromVram(opts?.ollamaUrl)
-  }
 
   if (await checkExternalComfyUI(comfyuiUrl)) {
     return { success: true, running: true, external: true }
@@ -849,6 +978,12 @@ export async function installLocal3DPack(
   if (!pack) {
     return { success: false, error: `Unknown pack: ${packId}` }
   }
+  if (!pack.installable) {
+    return {
+      success: false,
+      error: `${pack.title} is not available for automatic installation yet (coming soon).`
+    }
+  }
 
   if (activeInstallControllers.has(packId)) {
     return { success: false, error: `${pack.title} is already downloading.` }
@@ -997,6 +1132,14 @@ export async function installLocal3DPack(
         const fileSpec = pack.downloadFiles[i]
         const destPath = assertInsideRoot(rootDir, fileSpec.relativePath)
         const fileLabel = path.basename(fileSpec.relativePath)
+
+        // Skip re-downloading shared files (e.g. TRELLIS.2 VAEs already installed by Pixal3D/TRELLIS.2)
+        const existingBytes = await getPathSizeBytes(destPath)
+        if (existingBytes >= MIN_REAL_PACK_BYTES) {
+          completedMbBefore += Math.round(existingBytes / 1024 ** 2)
+          continue
+        }
+
         const dlStartMs = Date.now()
 
         await streamDownloadFile(
@@ -1101,8 +1244,18 @@ export async function uninstallLocal3DPack(
     const manifest = await readInstalledPacksManifest(rootDir)
     const ownedPaths = manifest[packId]?.ownedPaths ?? pack.ownedPaths
 
+    // Protect any shared files (e.g. TRELLIS.2 VAEs) still needed by another installed pack!
+    const protectedPaths = new Set<string>()
+    for (const [otherId, otherEntry] of Object.entries(manifest)) {
+      if (otherId === packId) continue
+      const def = LOCAL_3D_PACKS.find((p) => p.id === otherId)
+      for (const p of otherEntry.ownedPaths ?? []) protectedPaths.add(p)
+      for (const p of def?.ownedPaths ?? []) protectedPaths.add(p)
+    }
+
     let freedBytes = 0
     for (const rel of ownedPaths) {
+      if (protectedPaths.has(rel)) continue
       const target = assertInsideRoot(rootDir, rel)
       freedBytes += await getPathSizeBytes(target)
       await fs.rm(target, { recursive: true, force: true })

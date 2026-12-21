@@ -15,50 +15,55 @@ export function getExternalGeometry(id?: string): THREE.BufferGeometry | undefin
   return id ? externalGeometryCache.get(id) : undefined
 }
 
-function imageToDataUrl(img: unknown): string | undefined {
-  if (!img) return undefined
+function imageToDataUrl(img: unknown, cache?: WeakMap<object, string>): string | undefined {
+  if (!img || typeof img !== 'object') return undefined
+  if (cache?.has(img)) {
+    return cache.get(img)
+  }
+  let result: string | undefined
   if (img instanceof HTMLCanvasElement) {
     try {
-      return img.toDataURL('image/png')
+      result = img.toDataURL('image/png')
     } catch {
-      return undefined
+      result = undefined
     }
-  }
-  if (
-    typeof ImageBitmap !== 'undefined' &&
-    img instanceof ImageBitmap
-  ) {
+  } else if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) {
     const canvas = document.createElement('canvas')
     canvas.width = img.width
     canvas.height = img.height
     const ctx = canvas.getContext('2d')
     if (ctx) {
       ctx.drawImage(img, 0, 0)
-      return canvas.toDataURL('image/png')
+      result = canvas.toDataURL('image/png')
     }
-  }
-  if (img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0) {
+  } else if (img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0) {
     const canvas = document.createElement('canvas')
     canvas.width = img.naturalWidth
     canvas.height = img.naturalHeight
     const ctx = canvas.getContext('2d')
     if (ctx) {
       ctx.drawImage(img, 0, 0)
-      return canvas.toDataURL('image/png')
+      result = canvas.toDataURL('image/png')
     }
   }
-  return undefined
+  if (result && cache) {
+    cache.set(img, result)
+  }
+  return result
 }
 
-function extractGltfMaterial(mat: THREE.Material | THREE.Material[] | undefined): MaterialProps {
+function extractGltfMaterial(
+  mat: THREE.Material | THREE.Material[] | undefined,
+  imgCache: WeakMap<object, string>
+): MaterialProps {
   const m = Array.isArray(mat) ? mat[0] : mat
   if (m && m instanceof THREE.MeshStandardMaterial) {
     const base = extractMaterialProps(m)
-    const mapUrl = base.mapDataUrl ?? imageToDataUrl(m.map?.image)
-    const roughUrl = base.roughnessMapDataUrl ?? imageToDataUrl(m.roughnessMap?.image)
-    const metalUrl = imageToDataUrl(m.metalnessMap?.image)
-    const normalUrl = imageToDataUrl(m.normalMap?.image)
-    const aoUrl = imageToDataUrl(m.aoMap?.image)
+    const mapUrl = base.mapDataUrl ?? imageToDataUrl(m.map?.image, imgCache)
+    const roughUrl = base.roughnessMapDataUrl ?? imageToDataUrl(m.roughnessMap?.image, imgCache)
+    const metalUrl = imageToDataUrl(m.metalnessMap?.image, imgCache)
+    const normalUrl = imageToDataUrl(m.normalMap?.image, imgCache)
+    const aoUrl = imageToDataUrl(m.aoMap?.image, imgCache)
     const flipY = m.map
       ? m.map.flipY
       : m.roughnessMap
@@ -133,6 +138,7 @@ export async function parseGlbArrayBufferToSceneNodes(
   const childNodes: SceneNodeData[] = []
   let meshIndex = 0
   const rootInv = new THREE.Matrix4().copy(sceneGroup.matrixWorld).invert()
+  const imgCache = new WeakMap<object, string>()
 
   sceneGroup.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
@@ -166,7 +172,7 @@ export async function parseGlbArrayBufferToSceneNodes(
         position: [pos.x, pos.y, pos.z],
         rotation: [euler.x, euler.y, euler.z],
         scale: [scl.x, scl.y, scl.z],
-        material: extractGltfMaterial(obj.material),
+        material: extractGltfMaterial(obj.material, imgCache),
         externalGeometryId: extGeomId
       })
     }

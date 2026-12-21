@@ -29,7 +29,7 @@ export const App: React.FC = () => {
   // Auto-check engines and silently auto-start managed ComfyUI if installed
   useEffect(() => {
     void refreshAvailableModelsAndEngines()
-    const api = window.promptrig3d ?? window.forge3d
+    const api = window.promptrig3d
     if (!api?.getLocal3DEngineStatus || !api?.startLocal3DEngine) return
     const comfyuiUrl = useEditorStore.getState().settings.comfyuiUrl
     void api
@@ -113,7 +113,7 @@ export const App: React.FC = () => {
 
   // Electron IPC bridge for MCP Server & REST API
   useEffect(() => {
-    const api = window.forge3d
+    const api = window.promptrig3d
     if (!api) return
 
     api.getMcpStatus().then(setMcpStatus).catch(() => {})

@@ -15,6 +15,8 @@ export interface ComfyJobProgress {
   percent: number
   statusText: string
   nodeId?: string
+  step?: number
+  totalSteps?: number
 }
 
 function normalizeBaseUrl(url: string): string {
@@ -69,26 +71,6 @@ async function comfyFetch(
   }
 }
 
-export async function ejectOllamaFromVram(ollamaUrl = 'http://127.0.0.1:11434'): Promise<void> {
-  const base = normalizeBaseUrl(ollamaUrl)
-  try {
-    const psRes = await comfyFetch(`${base}/api/ps`, { timeoutMs: 2000 })
-    if (!psRes.ok) return
-    const psJson = (await psRes.json()) as { models?: Array<{ name?: string }> }
-    for (const m of psJson.models ?? []) {
-      if (!m.name) continue
-      await comfyFetch(`${base}/api/generate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: m.name, keep_alive: 0 }),
-        timeoutMs: 3000
-      }).catch(() => {})
-    }
-  } catch {
-    // Ollama not running
-  }
-}
-
 export async function freeComfyUIMemory(comfyuiUrl = 'http://127.0.0.1:8188'): Promise<void> {
   const base = normalizeBaseUrl(comfyuiUrl)
   try {
@@ -106,8 +88,6 @@ export async function freeComfyUIMemory(comfyuiUrl = 'http://127.0.0.1:8188'): P
 export async function prepareVRAMForLocalJob(opts: {
   jobType: LocalComfyJobType
   comfyuiUrl: string
-  ejectOllama?: boolean
-  ollamaUrl?: string
   onStatus?: (text: string) => void
 }): Promise<void> {
   const store = useEditorStore.getState()
@@ -115,11 +95,6 @@ export async function prepareVRAMForLocalJob(opts: {
     throw new Error(
       `Cannot start a new local job while "${store.activeLocalGpuJob.label}" is running. Wait for it to finish or cancel it first.`
     )
-  }
-
-  if (opts.ejectOllama !== false) {
-    opts.onStatus?.('Freeing VRAM from Ollama…')
-    await ejectOllamaFromVram(opts.ollamaUrl)
   }
 
   let freedMemory = false
@@ -139,7 +114,7 @@ export async function prepareVRAMForLocalJob(opts: {
   } catch {
     let crashHint = ''
     try {
-      const api = typeof window !== 'undefined' ? (window.promptrig3d ?? window.forge3d) : undefined
+      const api = typeof window !== 'undefined' ? window.promptrig3d : undefined
       const logRes = await api?.getLocal3DEngineLogs?.()
       if (logRes?.lastExitError) {
         crashHint = ` (${logRes.lastExitError})`
@@ -149,8 +124,8 @@ export async function prepareVRAMForLocalJob(opts: {
     }
     throw new Error(
       freedMemory
-        ? `ComfyUI did not respond after clearing VRAM (${base})${crashHint}. Check "View ComfyUI Log" under Settings → Local 3D Engines (GPU) → Advanced.`
-        : `Cannot connect to ComfyUI at ${base}${crashHint}. Open Settings → Local 3D Engines (GPU) and start the local 3D engine first.`
+        ? `ComfyUI did not respond after clearing VRAM (${base})${crashHint}. Check "Show Advanced ComfyUI Logs" under Settings.`
+        : `Cannot connect to ComfyUI at ${base}${crashHint}. Open Settings and start the local 3D engine first.`
     )
   }
 
@@ -191,7 +166,7 @@ async function runStepFetch(
     const rawMsg = err instanceof Error ? err.message : String(err)
     let crashHint = ''
     try {
-      const api = typeof window !== 'undefined' ? (window.promptrig3d ?? window.forge3d) : undefined
+      const api = typeof window !== 'undefined' ? window.promptrig3d : undefined
       const logRes = await api?.getLocal3DEngineLogs?.()
       if (logRes?.lastExitError) {
         crashHint = ` — ${logRes.lastExitError}`
@@ -242,13 +217,17 @@ export async function uploadBinaryToComfyUI(
   comfyuiUrl: string,
   blob: Blob,
   filename: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  subfolder?: string
 ): Promise<ComfyOutputFile> {
   const base = normalizeBaseUrl(comfyuiUrl)
   const formData = new FormData()
   formData.append('image', blob, filename)
   formData.append('overwrite', 'true')
   formData.append('type', 'input')
+  if (subfolder) {
+    formData.append('subfolder', subfolder)
+  }
 
   const res = await runStepFetch('3D file upload', `${base}/upload/image`, {
     method: 'POST',
@@ -288,15 +267,21 @@ export async function queueComfyWorkflow(
     try {
       const parsed = JSON.parse(rawText) as {
         error?: { message?: string; details?: string }
-        node_errors?: Record<string, { class_type?: string; errors?: Array<{ message?: string }> }>
+        node_errors?: Record<
+          string,
+          { class_type?: string; errors?: Array<{ type?: string; message?: string; details?: string }> }
+        >
       }
-      const missingNodes = Object.values(parsed.node_errors ?? {})
-        .map((n) => n.class_type || n.errors?.[0]?.message)
+      const nodeErrorDetails = Object.values(parsed.node_errors ?? {})
+        .map((n) => {
+          const e = n.errors?.[0]
+          const label = n.class_type || 'node'
+          if (!e) return label
+          return e.details ? `${label}: ${e.message} (${e.details})` : `${label}: ${e.message}`
+        })
         .filter(Boolean)
-      if (missingNodes.length > 0) {
-        throw new Error(
-          `ComfyUI is missing required nodes (${missingNodes.join(', ')}). Verify that the corresponding package is installed in ComfyUI.`
-        )
+      if (nodeErrorDetails.length > 0) {
+        throw new Error(`ComfyUI workflow error — ${nodeErrorDetails.join(' | ')}`)
       }
       const msg = parsed.error?.message || parsed.error?.details || rawText
       throw new Error(`ComfyUI rejected the job: ${msg}`)
@@ -333,6 +318,7 @@ export async function pollComfyJob(
   const base = normalizeBaseUrl(comfyuiUrl)
   let ws: WebSocket | null = null
 
+  let lastNodeId: string | undefined
   if (typeof WebSocket !== 'undefined' && clientId) {
     try {
       const wsUrl = base.replace(/^http/i, 'ws') + `/ws?clientId=${encodeURIComponent(clientId)}`
@@ -344,13 +330,17 @@ export async function pollComfyJob(
             data?: { value?: number; max?: number; node?: string; prompt_id?: string }
           }
           if (msg.type === 'progress' && msg.data?.max) {
-            const pct = Math.min(95, Math.max(10, Math.round(((msg.data.value ?? 0) / msg.data.max) * 100)))
+            const pct = Math.min(95, Math.max(5, Math.round(((msg.data.value ?? 0) / msg.data.max) * 100)))
+            const nodeId = msg.data.node || lastNodeId
             onProgress?.({
               percent: pct,
-              statusText: `Running local GPU pipeline (${pct}%)...`,
-              nodeId: msg.data.node
+              statusText: `Running local GPU pipeline (${msg.data.value ?? 0}/${msg.data.max})...`,
+              nodeId,
+              step: msg.data.value,
+              totalSteps: msg.data.max
             })
           } else if (msg.type === 'executing' && msg.data?.node) {
+            lastNodeId = msg.data.node
             onProgress?.({
               percent: 30,
               statusText: `Running node ${msg.data.node} in ComfyUI...`,
@@ -488,15 +478,55 @@ export async function downloadComfyOutput(
 // ComfyUI Workflow Builders (verified against ComfyUI nodes.py & comfy_extras)
 // ---------------------------------------------------------------------------
 
+export type Concept2DStyle = 'realistic' | 'dark' | 'stylized' | 'raw'
+export type Concept2DPose = 't-pose' | 'a-pose' | 'free'
+
+function getZImagePoseText(pose: Concept2DPose): string {
+  switch (pose) {
+    case 't-pose':
+      return 'strict symmetrical T-pose, both arms extended straight out horizontally at 90 degrees at shoulder height forming a clear letter T shape, wide open space under both arms, palms facing down, fingers spread and clearly visible, straight legs standing slightly apart, full body head to boots facing directly forward, generous left and right margin so outstretched hands are completely inside frame'
+    case 'a-pose':
+      return 'clean symmetrical A-pose, both arms angled downward and outward at 45 degrees away from the torso with clear empty gap between arms and waist, fingers clearly visible, legs slightly apart, full body head to boots facing directly forward'
+    case 'free':
+    default:
+      return 'full object completely visible from top to bottom with generous margin'
+  }
+}
+
+function getZImageStylePrefix(style: Concept2DStyle, pose: Concept2DPose = 'a-pose'): string {
+  const poseText = getZImagePoseText(pose)
+  switch (style) {
+    case 'dark':
+      return `photorealistic gritty dark survival horror AAA Unreal Engine 5 character render, lifelike realistic human anatomy and natural proportions, heavily weathered worn fabric, scuffed leather, tarnished metal, realistic skin pores and dirt, muted desaturated filmic colors, plain flat mid-gray seamless studio backdrop, even diffused softbox lighting, ${poseText}, isolated subject, no floor plane, no cast shadow, no pedestal, no cropping`
+    case 'stylized':
+      return `high quality stylized AAA 3D game asset render, clean sculpted shapes, rich balanced colors, detailed PBR materials and textures, plain flat neutral mid-gray studio backdrop, even soft studio lighting, ${poseText}, isolated subject, no floor plane, no cast shadow, no pedestal, no cropping`
+    case 'raw':
+      return `single isolated subject centered on a plain flat mid-gray studio backdrop, ${poseText}, even soft lighting, no floor plane, no cast shadow, no cropping`
+    case 'realistic':
+    default:
+      return `photorealistic full-body studio photograph, AAA Unreal Engine 5 realistic game character and asset render, lifelike human anatomy and natural proportions, authentic detailed skin pores and hair strands, fine fabric weave, worn leather, brushed real metal, natural filmic colors, plain flat neutral mid-gray seamless studio backdrop, even diffused studio lighting, ${poseText}, isolated single subject, no floor plane, no cast shadow, no pedestal, no text, no cropping`
+  }
+}
+
 export function buildZImageWorkflow(
   prompt: string,
-  options?: { seed?: number; steps?: number }
+  options?: { seed?: number; steps?: number; style?: Concept2DStyle; pose?: Concept2DPose }
 ): Record<string, unknown> {
   const seed = options?.seed ?? Math.floor(Math.random() * 1_000_000_000)
-  // Built-in game-asset rules: rich painted PBR materials + clean neutral backdrop (no white bleed onto subject!)
-  const fullPrompt = `1:1 square aspect ratio, single isolated 3D game asset centered with generous margin, rich vibrant colors, detailed painted PBR materials and textures, plain flat neutral light-gray studio backdrop, even soft studio lighting, no floor plane, no cast shadow, no drop shadow, no reflection, no pedestal, no vignette, no frame, crisp clean silhouette, full object completely visible from top to bottom, no cropping: ${prompt.trim()}`
+  const pose = options?.pose ?? 'a-pose'
+  const stylePrefix = getZImageStylePrefix(options?.style ?? 'realistic', pose)
+  // Put pose instruction FIRST when T-pose/A-pose is chosen so Z-Image-Turbo obeys the silhouette!
+  const poseLead =
+    pose === 't-pose'
+      ? 'Full-body character in strict T-pose with both arms stretched straight out horizontally to the left and right sides. '
+      : pose === 'a-pose'
+      ? 'Full-body character in clean A-pose with arms angled away from body. '
+      : ''
+  // Note: Z-Image-Turbo is distilled for cfg=1.0, so positive style descriptors do the heavy lifting
+  // (negative prompts are ignored at cfg=1.0).
+  const fullPrompt = `${poseLead}${prompt.trim()}. ${stylePrefix}`
   const negativePrompt =
-    'white clay render, untextured, blank white model, monochrome, grayscale, washed out, desaturated, blurry, cropped, cut off head, cut off feet, out of frame, low quality, multiple objects, cluttered background, floor, ground plane, platform, pedestal, cast shadow, drop shadow, floor reflection, vignette, border, text, watermark, logo, signature, extra limbs, fused arms, overlapping props'
+    'cartoon, chibi, toy, plastic, clay figure, vinyl figure, pixar, fortnite, low poly, blurry, cropped, out of frame, cluttered background, floor shadow, text, watermark'
 
   return {
     '1': {
@@ -588,13 +618,14 @@ export function buildZImageWorkflow(
 export function buildZImageEditWorkflow(
   uploadedImageName: string,
   editPrompt: string,
-  options?: { denoise?: number; seed?: number; steps?: number }
+  options?: { denoise?: number; seed?: number; steps?: number; style?: Concept2DStyle; pose?: Concept2DPose }
 ): Record<string, unknown> {
   const seed = options?.seed ?? Math.floor(Math.random() * 1_000_000_000)
-  const denoise = Math.max(0.2, Math.min(0.95, options?.denoise ?? 0.68))
-  const fullPrompt = `1:1 square aspect ratio, single isolated 3D game asset centered with generous margin, rich vibrant colors, detailed painted PBR materials and textures, plain neutral studio backdrop, no floor plane, no cast shadow, no drop shadow, crisp clean silhouette, full object completely visible, no cropping: ${editPrompt.trim()}`
+  const denoise = Math.max(0.25, Math.min(0.95, options?.denoise ?? 0.8))
+  const stylePrefix = getZImageStylePrefix(options?.style ?? 'realistic', options?.pose ?? 'free')
+  const fullPrompt = `${editPrompt.trim()}. ${stylePrefix}`
   const negativePrompt =
-    'white clay render, untextured, blank white model, monochrome, grayscale, washed out, desaturated, blurry, cropped, cut off head, cut off feet, out of frame, low quality, multiple objects, cluttered background, floor, ground plane, pedestal, cast shadow, drop shadow, floor reflection, vignette, border, text, watermark, extra limbs, fused arms'
+    'cartoon, chibi, toy, plastic, clay figure, vinyl figure, pixar, blurry, cropped, out of frame, cluttered background, floor shadow, text, watermark'
 
   return {
     '1': {
@@ -737,9 +768,15 @@ export function buildImageTo3DWorkflow(
     meshModel?: ImageTo3DMeshModel
     textureMode?: ImageTo3DTextureMode
     targetTriangles?: number
+    shapeSteps?: number
+    textureResolution?: 2048 | 4096
     bakePbrUv?: boolean
     bakeNormalAndAo?: boolean
     useRemeshSolid?: boolean
+    useFillHoles?: boolean
+    useDirect3DV3Refine?: boolean
+    direct3dSteps?: number
+    pixal3dFov?: number
     remeshResolution?: 512 | 768
     useComfyBiRefNet?: boolean
     seed?: number
@@ -747,35 +784,41 @@ export function buildImageTo3DWorkflow(
 ): Record<string, unknown> {
   const meshModel = options?.meshModel ?? 'trellis2'
   const textureMode = options?.textureMode ?? 'trellis2'
-  if (meshModel === 'pixal3d') {
-    throw new Error(
-      'Pixal3D nodes require dedicated Pixal3D model files that are not downloaded yet. Select "Trellis 2 (Recommended)".'
-    )
-  }
   if (textureMode === 'ultratex') {
     throw new Error(
-      'UltraTex requires an external UltraTex custom node that is not installed in ComfyUI. Select "Standard (Trellis 2)".'
+      'UltraTex requires dedicated UltraTex model weights that are not downloaded yet. Select "Standard (Trellis 2)".'
     )
   }
+  const usePixal3D = meshModel === 'pixal3d'
 
   const seed = options?.seed ?? Math.floor(Math.random() * 1_000_000_000)
   const targetFaceCount =
     options?.targetTriangles ??
     (preset === 'fast' ? 50000 : preset === 'max-detail' ? 500000 : 120000)
+  const shapeSteps =
+    options?.shapeSteps ?? (preset === 'fast' ? 12 : preset === 'max-detail' ? 36 : 24)
+  const textureResolution =
+    options?.textureResolution ?? (preset === 'max-detail' ? 4096 : 2048)
   const bakePbrUv = options?.bakePbrUv !== false
   const bakeNormalAndAo = options?.bakeNormalAndAo !== false
   const useRemeshSolid = options?.useRemeshSolid !== false
+  const useFillHoles = Boolean(options?.useFillHoles)
+  const useDirect3DV3Refine = Boolean(options?.useDirect3DV3Refine)
+  const direct3dSteps = options?.direct3dSteps ?? 16
+  const pixal3dFov = options?.pixal3dFov ?? 49.13
   const remeshResolution = options?.remeshResolution ?? (preset === 'max-detail' ? 768 : 512)
   const useComfyBiRefNet = Boolean(options?.useComfyBiRefNet)
 
-  // Official Comfy-Org TRELLIS.2 pipeline (verified against ComfyUI's bundled
+  // Official Comfy-Org Pixal3D / TRELLIS.2 pipeline (verified against ComfyUI's bundled
   // 3d_pixal3d_trellis2_image_to_model.json template):
   //   - Optional native BiRefNet RemoveBackground -> ImageCropToMask(1024, 1024, pad_factor=1.1, '#000000')
-  //   - ModelSamplingSD3(shift=5.0) -> Structure KSampler (steps=12, cfg=7.5, euler, normal)
+  //   - CFGOverride(1.0, 0.667, 1.0) -> RescaleCFG(0.7) -> ModelSamplingSD3(shift=5.0)
+  //     -> Structure KSampler (steps=12, cfg=7.5, euler, normal)
   //   - VaeDecodeStructureTrellis2(resolution='32')
-  //   - RescaleCFG(multiplier=0.5) -> Shape KSampler (steps=20, cfg=7.5, euler, normal)
+  //   - CFGOverride(1.0, 0.769, 1.0) -> RescaleCFG(0.5)
+  //     -> Shape KSampler (steps=20, cfg=7.5, euler, normal)
   //   - Trellis2UpsampleStage(1024) -> Upsample KSampler (steps=12, cfg=7.5, euler, simple)
-  //   - RemeshMesh(sign_mode='solid', fill=20) BEFORE DecimateMesh!
+  //   - RemeshMesh(sign_mode='solid', fill=20, smooth_iters=4) BEFORE DecimateMesh!
   //     (Crucial: raw VaeDecodeShapeTrellis outputs 6M-15M non-manifold multi-shell triangles;
   //      decimating it directly destroys limbs while wasting vertices on hair/jacket noise!)
   //   - Texture KSampler MUST use cfg=1.0, euler, normal (cfg=7.5 destroys colors to black!)
@@ -823,28 +866,53 @@ export function buildImageTo3DWorkflow(
     '2': {
       class_type: 'UNETLoader',
       inputs: {
-        unet_name: 'trellis_2_int8_convrot.safetensors',
+        unet_name: usePixal3D ? 'pixal3d_int8_convrot.safetensors' : 'trellis_2_int8_convrot.safetensors',
         weight_dtype: 'default'
+      }
+    },
+    '2c': {
+      class_type: 'CFGOverride',
+      inputs: {
+        model: ['2', 0],
+        cfg: 1.0,
+        start_percent: 0.667,
+        end_percent: 1.0
+      }
+    },
+    '2d': {
+      class_type: 'RescaleCFG',
+      inputs: {
+        model: ['2c', 0],
+        multiplier: 0.7
       }
     },
     '2a': {
       class_type: 'ModelSamplingSD3',
       inputs: {
-        model: ['2', 0],
+        model: ['2d', 0],
         shift: 5.0
+      }
+    },
+    '2e': {
+      class_type: 'CFGOverride',
+      inputs: {
+        model: ['2', 0],
+        cfg: 1.0,
+        start_percent: 0.769,
+        end_percent: 1.0
       }
     },
     '2b': {
       class_type: 'RescaleCFG',
       inputs: {
-        model: ['2', 0],
+        model: ['2e', 0],
         multiplier: 0.5
       }
     },
     '3': {
       class_type: 'CLIPVisionLoader',
       inputs: {
-        clip_name: 'dino_v3_vit_l.safetensors'
+        clip_name: usePixal3D ? 'dino_v3_L_naf_fp32.safetensors' : 'dino_v3_vit_l.safetensors'
       }
     },
     '4': {
@@ -859,13 +927,22 @@ export function buildImageTo3DWorkflow(
         vae_name: 'trellis_2_texture_vae_bf16.safetensors'
       }
     },
-    '6': {
-      class_type: 'Trellis2Conditioning',
-      inputs: {
-        clip_vision_model: ['3', 0],
-        image: conditioningImageRef
-      }
-    },
+    '6': usePixal3D
+      ? {
+          class_type: 'Pixal3DConditioning',
+          inputs: {
+            clip_vision_model: ['3', 0],
+            image: conditioningImageRef,
+            camera_angle_x: pixal3dFov
+          }
+        }
+      : {
+          class_type: 'Trellis2Conditioning',
+          inputs: {
+            clip_vision_model: ['3', 0],
+            image: conditioningImageRef
+          }
+        },
     '7': {
       class_type: 'EmptyTrellis2LatentStructure',
       inputs: { batch_size: 1 }
@@ -909,7 +986,7 @@ export function buildImageTo3DWorkflow(
         negative: ['10', 1],
         latent_image: ['10', 2],
         seed,
-        steps: preset === 'fast' ? 12 : 20,
+        steps: shapeSteps,
         cfg: 7.5,
         sampler_name: 'euler',
         scheduler: 'normal',
@@ -939,7 +1016,7 @@ export function buildImageTo3DWorkflow(
           band: 1.0,
           project_back: 0.0,
           fix_poles: false,
-          smooth_iters: 0,
+          smooth_iters: 2,
           drop_small_components: 0.01,
           precluster_max_verts: 20_000_000
         }
@@ -1005,12 +1082,88 @@ export function buildImageTo3DWorkflow(
     }
   }
 
-  let meshForDecimate: [string, number] = ['12', 0]
+  // Optional inline Direct3D-V3 1.1 INT8 geometry refinement pass (512 -> 1024).
+  // Runs using native ComfyUI nodes (nodes_direct3d_v3.py) BEFORE remesh & PBR bake so
+  // TRELLIS.2's full 2K/4K PBR textures are preserved on the sharpened Direct3D-V3 geometry!
+  let highPolyMeshRef: [string, number] = ['12', 0]
+  if (useDirect3DV3Refine) {
+    const d3dCondInputs: Record<string, unknown> = {
+      clip_vision: ['d1', 0],
+      resolution: '512',
+      mesh: ['12', 0],
+      front_image: useComfyBiRefNet ? ['1', 0] : conditioningImageRef
+    }
+    if (useComfyBiRefNet) {
+      // Align 1:1 with the uncropped image loaded at node '1'
+      d3dCondInputs.front_mask = ['1b', 0]
+    }
+    workflow['d1'] = {
+      class_type: 'CLIPVisionLoader',
+      inputs: { clip_name: 'dino_v3_vit_h_bf16.safetensors' }
+    }
+    workflow['d2'] = {
+      class_type: 'UNETLoader',
+      inputs: { unet_name: 'direct3d_v3_1.1_512_int8_convrot.safetensors', weight_dtype: 'default' }
+    }
+    workflow['d3'] = {
+      class_type: 'Direct3DV3Conditioning',
+      inputs: d3dCondInputs
+    }
+    workflow['d4'] = {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['d2', 0],
+        positive: ['d3', 0],
+        negative: ['d3', 1],
+        latent_image: ['d3', 2],
+        seed,
+        steps: direct3dSteps,
+        cfg: 7.5,
+        sampler_name: 'euler',
+        scheduler: 'normal',
+        denoise: 1.0
+      }
+    }
+    workflow['d5'] = {
+      class_type: 'UNETLoader',
+      inputs: { unet_name: 'direct3d_v3_1.1_1024_int8_convrot.safetensors', weight_dtype: 'default' }
+    }
+    workflow['d6'] = {
+      class_type: 'Direct3DV3UpsampleStage',
+      inputs: {
+        positive: ['d3', 0],
+        samples: ['d4', 0],
+        resolution: '1024'
+      }
+    }
+    workflow['d7'] = {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['d5', 0],
+        positive: ['d6', 0],
+        negative: ['d6', 1],
+        latent_image: ['d6', 2],
+        seed,
+        steps: direct3dSteps,
+        cfg: 7.5,
+        sampler_name: 'euler',
+        scheduler: 'normal',
+        denoise: 1.0
+      }
+    }
+    workflow['d8'] = {
+      class_type: 'Direct3DV3Decode',
+      inputs: { samples: ['d7', 0] }
+    }
+    highPolyMeshRef = ['d8', 0]
+  }
+
+  let meshForDecimate: [string, number] = highPolyMeshRef
   if (useRemeshSolid) {
     workflow['12r'] = {
       class_type: 'RemeshMesh',
       inputs: {
-        mesh: ['12', 0],
+        mesh: highPolyMeshRef,
         resolution: remeshResolution,
         sign_mode: 'solid',
         'sign_mode.fill': 20.0,
@@ -1018,12 +1171,25 @@ export function buildImageTo3DWorkflow(
         band: 1.0,
         project_back: 0.0,
         fix_poles: false,
-        smooth_iters: 0,
+        smooth_iters: 4,
         drop_small_components: 0.01,
         precluster_max_verts: 20_000_000
       }
     }
     meshForDecimate = ['12r', 0]
+    if (useFillHoles) {
+      workflow['12f'] = {
+        class_type: 'FillHoles',
+        inputs: {
+          mesh: ['12r', 0],
+          max_perimeter: 0.03,
+          weld_epsilon_rel: 1e-5,
+          max_vertices: 16,
+          fill_chains: false
+        }
+      }
+      meshForDecimate = ['12f', 0]
+    }
   }
 
   workflow['13'] = {
@@ -1074,9 +1240,9 @@ export function buildImageTo3DWorkflow(
   }
   if (bakePbrUv) {
     // Official Comfy-Org PBR UV bake pipeline:
-    //   UnwrapMesh (GPU pec atlas, padding=1)
-    //   -> BakeTextureFromVoxel (2048px, back-projects onto dense raw mesh!)
-    //   -> Optional BakeNormalMapFromMesh (2048px) + BakeAmbientOcclusion (1024px)
+    //   UnwrapMesh (GPU pec atlas, padding=1, 2048 or 4096)
+    //   -> BakeTextureFromVoxel (back-projects onto dense raw/refined high-poly mesh!)
+    //   -> Optional BakeNormalMapFromMesh (2048/4096) + BakeAmbientOcclusion (1024)
     //   -> ApplyTextureToMesh (albedo + ORM + normal_map + tangents)
     //   -> MeshSmoothNormals(180°) -> SaveGLB
     workflow['18'] = {
@@ -1084,8 +1250,8 @@ export function buildImageTo3DWorkflow(
       inputs: {
         mesh: ['14', 0],
         segmenter: 'pec',
-        resolution: 2048,
-        padding: 1,
+        resolution: textureResolution,
+        padding: textureResolution >= 4096 ? 2 : 1,
         weld_distance: 0.0002
       }
     }
@@ -1094,8 +1260,8 @@ export function buildImageTo3DWorkflow(
       inputs: {
         mesh: ['18', 0],
         voxel_colors: ['17', 0],
-        texture_size: 2048,
-        reference_mesh: ['12', 0]
+        texture_size: textureResolution,
+        reference_mesh: highPolyMeshRef
       }
     }
 
@@ -1111,8 +1277,8 @@ export function buildImageTo3DWorkflow(
         class_type: 'BakeNormalMapFromMesh',
         inputs: {
           low_poly: ['18', 0],
-          high_poly: ['12', 0],
-          resolution: 2048,
+          high_poly: highPolyMeshRef,
+          resolution: textureResolution,
           cage_distance: 0.05,
           ignore_backfaces: true
         }
@@ -1121,7 +1287,7 @@ export function buildImageTo3DWorkflow(
         class_type: 'BakeAmbientOcclusion',
         inputs: {
           low_poly: ['18', 0],
-          high_poly: ['12', 0],
+          high_poly: highPolyMeshRef,
           resolution: 1024,
           samples: 64,
           max_distance: 0.5,
@@ -1148,7 +1314,7 @@ export function buildImageTo3DWorkflow(
       class_type: 'SaveGLB',
       inputs: {
         mesh: ['21', 0],
-        filename_prefix: `PromptRig3D_${preset}_PBR`
+        filename_prefix: `PromptRig3D_${usePixal3D ? 'Pixal3D' : 'Trellis2'}_${preset}_${useDirect3DV3Refine ? 'D3DV3_' : ''}${textureResolution}_PBR`
       }
     }
     return workflow
@@ -1307,10 +1473,10 @@ export function buildDirect3DV3Workflow(
   const resolution = options?.resolution ?? '1024'
   const steps = options?.steps ?? 16
   const seed = options?.seed ?? Math.floor(Math.random() * 1_000_000)
-  const model512 = options?.model512 ?? 'direct3d_v3_1.1_512_bf16.safetensors'
-  const model1024 = options?.model1024 ?? 'direct3d_v3_1.1_1024_bf16.safetensors'
-  const model1536 = options?.model1536 ?? 'direct3d_v3_1.1_1536_bf16.safetensors'
-  const clipVisionName = options?.clipVisionName ?? 'dino_v3_vit_h16plus.safetensors'
+  const model512 = options?.model512 ?? 'direct3d_v3_1.1_512_int8_convrot.safetensors'
+  const model1024 = options?.model1024 ?? 'direct3d_v3_1.1_1024_int8_convrot.safetensors'
+  const model1536 = options?.model1536 ?? 'direct3d_v3_1.1_1536_int8_convrot.safetensors'
+  const clipVisionName = options?.clipVisionName ?? 'dino_v3_vit_h_bf16.safetensors'
 
   const workflow: Record<string, unknown> = {
     '1': {
@@ -1318,8 +1484,19 @@ export function buildDirect3DV3Workflow(
       inputs: { image: imageFilename }
     },
     '2': {
-      class_type: 'Load3D',
-      inputs: { model_file: coarseMeshFilename }
+      class_type: 'Load3DAdvanced',
+      inputs: {
+        model_file: coarseMeshFilename,
+        viewport_state: {},
+        width: 1024,
+        height: 1024
+      }
+    },
+    '2m': {
+      class_type: 'Get3DComponents',
+      inputs: {
+        model_3d: ['2', 0]
+      }
     },
     '3': {
       class_type: 'CLIPVisionLoader',
@@ -1334,7 +1511,7 @@ export function buildDirect3DV3Workflow(
       inputs: {
         clip_vision: ['3', 0],
         resolution: '512',
-        mesh: ['2', 0],
+        mesh: ['2m', 0],
         front_image: ['1', 0]
       }
     },
@@ -1439,10 +1616,18 @@ export function buildDirect3DV3Workflow(
     finalMesh = ['14', 0]
   }
 
+  workflow['14s'] = {
+    class_type: 'MeshSmoothNormals',
+    inputs: {
+      mesh: finalMesh,
+      crease_angle: 180.0
+    }
+  }
+
   workflow['15'] = {
     class_type: 'SaveGLB',
     inputs: {
-      mesh: finalMesh,
+      mesh: ['14s', 0],
       filename_prefix: `PromptRig3D_Direct3DV3_${resolution}`
     }
   }

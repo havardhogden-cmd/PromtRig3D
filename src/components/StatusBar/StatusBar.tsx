@@ -3,6 +3,7 @@ import { useEditorStore } from '../../store/useEditorStore'
 import { LocalComfyJobType } from '../../types/scene'
 import { freeComfyUIMemory } from '../../utils/comfyUIClient'
 import { computeObjectDimensions } from '../../utils/sceneRegistry'
+import { t } from '../../utils/i18n'
 
 function formatComfyJobType(t: LocalComfyJobType | null): string {
   switch (t) {
@@ -28,6 +29,7 @@ export const StatusBar: React.FC = () => {
   const mcpStatus = useEditorStore((s) => s.mcpStatus)
   const setSettingsModalOpen = useEditorStore((s) => s.setSettingsModalOpen)
   const settings = useEditorStore((s) => s.settings)
+  const lang = settings.language
   const activeLocalGpuJob = useEditorStore((s) => s.activeLocalGpuJob)
   const lastLocalComfyJobType = useEditorStore((s) => s.lastLocalComfyJobType)
   const setLastLocalComfyJobType = useEditorStore((s) => s.setLastLocalComfyJobType)
@@ -56,7 +58,7 @@ export const StatusBar: React.FC = () => {
   const pollVram = useCallback(async () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
 
-    const api = window.promptrig3d ?? window.forge3d
+    const api = window.promptrig3d
     let gotVram = false
 
     if (api?.getSystemResources) {
@@ -142,11 +144,11 @@ export const StatusBar: React.FC = () => {
       ? `VRAM: ${vramUsedGb.toFixed(1)} / ${vramTotalGb.toFixed(1)} GB`
       : 'VRAM: —'
 
-  let modelStatusText = 'Local GPU ready'
+  let modelStatusText = t(lang, 'Local GPU ready', 'Lokal GPU klar')
   let dotClass = 'bg-emerald-400 shadow-[0_0_5px_#34d399]'
 
   if (activeLocalGpuJob) {
-    modelStatusText = `Working: ${activeLocalGpuJob.label}`
+    modelStatusText = `${t(lang, 'Working', 'Jobber')}: ${activeLocalGpuJob.label}`
     dotClass = 'bg-sky-400 animate-pulse shadow-[0_0_6px_#38bdf8]'
   } else if (lastLocalComfyJobType) {
     modelStatusText = `ComfyUI: ${formatComfyJobType(lastLocalComfyJobType)}`
@@ -159,20 +161,20 @@ export const StatusBar: React.FC = () => {
     <footer className="h-6 bg-slate-950 border-t border-slate-800 px-3 flex items-center justify-between text-[11px] text-slate-400 shrink-0">
       <div className="flex items-center gap-4 min-w-0">
         <div className="flex items-center gap-1.5 truncate">
-          <span className="text-slate-500">Selected:</span>
+          <span className="text-slate-500">{t(lang, 'Selected:', 'Valgt:')}</span>
           {primaryNode ? (
             <span className="text-slate-200 font-medium truncate">
-              {primaryNode.name} (H: {Math.round(dims[1] * 100)} cm · W: {Math.round(dims[0] * 100)} cm · D: {Math.round(dims[2] * 100)} cm)
+              {primaryNode.name} (H: {Math.round(dims[1] * 100)} cm · {t(lang, 'W', 'B')}: {Math.round(dims[0] * 100)} cm · D: {Math.round(dims[2] * 100)} cm)
             </span>
           ) : (
-            <span className="text-slate-500">None</span>
+            <span className="text-slate-500">{t(lang, 'None', 'Ingen')}</span>
           )}
         </div>
 
         <div className="h-3 w-px bg-slate-800 shrink-0" />
 
         <div className="shrink-0">
-          <span className="text-slate-500">Triangles: </span>
+          <span className="text-slate-500">{t(lang, 'Triangles:', 'Triangler:')} </span>
           <span className="text-slate-200 font-mono">{totalTriangles.toLocaleString('en-US')} tris</span>
         </div>
       </div>
@@ -206,11 +208,13 @@ export const StatusBar: React.FC = () => {
               </div>
 
               <div className="space-y-0.5">
-                <div className="text-[10px] font-medium text-slate-400">ComfyUI status:</div>
+                <div className="text-[10px] font-medium text-slate-400">
+                  {t(lang, 'ComfyUI status:', 'ComfyUI-status:')}
+                </div>
                 <div className="text-[10px] text-slate-200 bg-slate-900/80 px-2 py-1 rounded">
                   {activeLocalGpuJob
-                    ? `Running now: ${activeLocalGpuJob.label}`
-                    : `Last loaded: ${formatComfyJobType(lastLocalComfyJobType)}`}
+                    ? `${t(lang, 'Running now', 'Kjører nå')}: ${activeLocalGpuJob.label}`
+                    : `${t(lang, 'Last loaded', 'Sist lastet')}: ${formatComfyJobType(lastLocalComfyJobType)}`}
                 </div>
               </div>
 
@@ -220,7 +224,9 @@ export const StatusBar: React.FC = () => {
                 onClick={() => void handleClearVramNow()}
                 className="w-full py-1.5 px-2.5 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-700/60 text-[10px] font-medium disabled:opacity-40 transition"
               >
-                {clearingVram ? 'Clearing VRAM...' : 'Clear VRAM now'}
+                {clearingVram
+                  ? t(lang, 'Clearing VRAM...', 'Tømmer VRAM...')
+                  : t(lang, 'Clear VRAM now', 'Tøm VRAM nå')}
               </button>
             </div>
           )}
@@ -238,8 +244,8 @@ export const StatusBar: React.FC = () => {
           />
           <span>
             {mcpStatus.running
-              ? `MCP: Active (${mcpStatus.host}:${mcpStatus.port})`
-              : 'MCP: Off'}
+              ? `MCP: ${t(lang, 'Active', 'Aktiv')} (${mcpStatus.host}:${mcpStatus.port})`
+              : `MCP: ${t(lang, 'Off', 'Av')}`}
           </span>
         </button>
       </div>

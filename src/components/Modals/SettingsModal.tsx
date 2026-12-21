@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
   CheckCircle2,
+  Clock,
   Cpu,
   Download,
   FolderOpen,
   HardDrive,
+  Info,
   Loader2,
   Play,
   RefreshCw,
@@ -21,6 +23,8 @@ import {
   Local3DStorageInfo
 } from '../../types/scene'
 import { refreshAvailableModelsAndEngines } from '../../utils/modelDiscovery'
+import { getPackLocalizedText, getRequirementBadge, t } from '../../utils/i18n'
+import { LanguageToggle } from '../Toolbar/LanguageToggle'
 
 export const SettingsModal: React.FC = () => {
   const open = useEditorStore((s) => s.settingsModalOpen)
@@ -28,17 +32,22 @@ export const SettingsModal: React.FC = () => {
   const settings = useEditorStore((s) => s.settings)
   const updateSettings = useEditorStore((s) => s.updateSettings)
   const localEngineHealth = useEditorStore((s) => s.localEngineHealth)
+  const lang = settings.language
 
   const [packs, setPacks] = useState<Local3DPackDefinition[]>([])
   const [status, setStatus] = useState<Local3DEngineStatus | null>(null)
   const [storage, setStorage] = useState<Local3DStorageInfo | null>(null)
+  const [defaultProjectsDir, setDefaultProjectsDir] = useState<string>('')
   const [progressMap, setProgressMap] = useState<Partial<Record<Local3DPackId, Local3DInstallProgress>>>({})
+  const [selectedOptional, setSelectedOptional] = useState<Set<Local3DPackId>>(
+    () => new Set<Local3DPackId>(['img2d-birefnet'])
+  )
   const [logs, setLogs] = useState<string[]>([])
   const [showLogs, setShowLogs] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
 
-  const api = window.promptrig3d ?? window.forge3d
+  const api = window.promptrig3d
 
   const refreshLocal3D = useCallback(async () => {
     if (!api) return
@@ -51,6 +60,10 @@ export const SettingsModal: React.FC = () => {
       setPacks(p)
       setStatus(s)
       setStorage(st)
+      if (api.getDefaultProjectsFolder) {
+        const dp = await api.getDefaultProjectsFolder()
+        setDefaultProjectsDir(dp.path)
+      }
       if (api.getLocal3DEngineLogs) {
         const logRes = await api.getLocal3DEngineLogs()
         setLogs(logRes.logs ?? [])
@@ -75,6 +88,52 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null
 
+  const installedIds = new Set((status?.installedPacks ?? []).map((p) => p.id))
+  const coreReady = installedIds.has('comfyui-core')
+  const requiredPacks = packs.filter((p) => p.requirement === 'required')
+  const optionalPacks = packs.filter(
+    (p) => p.requirement === 'recommended' || p.requirement === 'optional'
+  )
+  const comingSoonPacks = packs.filter((p) => p.requirement === 'coming_soon')
+
+  const isPackChecked = (pack: Local3DPackDefinition): boolean => {
+    if (installedIds.has(pack.id)) return true
+    if (pack.requirement === 'required') return true
+    return selectedOptional.has(pack.id)
+  }
+
+  const toggleOptionalPack = (packId: Local3DPackId) => {
+    setSelectedOptional((prev) => {
+      const next = new Set(prev)
+      if (next.has(packId)) {
+        next.delete(packId)
+      } else {
+        next.add(packId)
+      }
+      return next
+    })
+  }
+
+  // Order: comfyui-core first, then required models, then selected optional packs
+  const packsToInstall = packs
+    .filter((p) => p.installable && !installedIds.has(p.id) && isPackChecked(p))
+    .sort((a, b) => {
+      if (a.id === 'comfyui-core') return -1
+      if (b.id === 'comfyui-core') return 1
+      if (a.requirement === 'required' && b.requirement !== 'required') return -1
+      if (b.requirement === 'required' && a.requirement !== 'required') return 1
+      return 0
+    })
+
+  const totalSelectedDownloadGb = packsToInstall.reduce((sum, p) => sum + p.estimatedSizeGb, 0)
+  const totalSelectedInstalledAndPendingGb = packs
+    .filter((p) => p.installable && isPackChecked(p))
+    .reduce((sum, p) => sum + (storage?.packSizesGb?.[p.id] ?? p.estimatedSizeGb), 0)
+  const hasEnoughDiskSpace =
+    storage?.diskFreeGb === null ||
+    storage?.diskFreeGb === undefined ||
+    storage.diskFreeGb >= totalSelectedDownloadGb + 2
+
   const handleInstallPack = async (packId: Local3DPackId) => {
     if (!api) return
     setFeedback(null)
@@ -82,9 +141,46 @@ export const SettingsModal: React.FC = () => {
     try {
       const res = await api.installLocal3DPack(packId)
       if (!res.success) {
-        setFeedback(`Install failed: ${res.error || 'Unknown error'}`)
+        setFeedback(`${t(lang, 'Install failed', 'Installasjon feilet')}: ${res.error || 'Unknown error'}`)
       }
       await refreshLocal3D()
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  const handleInstallSelected = async () => {
+    if (!api || packsToInstall.length === 0) return
+    setFeedback(null)
+    setBusyAction('install-selected')
+    try {
+      for (const pack of packsToInstall) {
+        setFeedback(
+          t(
+            lang,
+            `Installing ${getPackLocalizedText(lang, pack.id).title}...`,
+            `Installerer ${getPackLocalizedText(lang, pack.id).title}...`
+          )
+        )
+        const res = await api.installLocal3DPack(pack.id)
+        if (!res.success) {
+          setFeedback(
+            `${t(lang, 'Install failed for', 'Installasjon feilet for')} ${
+              getPackLocalizedText(lang, pack.id).title
+            }: ${res.error || 'Unknown error'}`
+          )
+          await refreshLocal3D()
+          return
+        }
+        await refreshLocal3D()
+      }
+      setFeedback(
+        t(
+          lang,
+          'All selected packs are installed and ready!',
+          'Alle valgte pakker er installert og klare!'
+        )
+      )
     } finally {
       setBusyAction(null)
     }
@@ -97,9 +193,15 @@ export const SettingsModal: React.FC = () => {
     try {
       const res = await api.uninstallLocal3DPack(packId)
       if (res.success) {
-        setFeedback(`Removed ${packId} (freed ${res.freedGb.toFixed(2)} GB).`)
+        setFeedback(
+          t(
+            lang,
+            `Removed ${packId} (freed ${res.freedGb.toFixed(2)} GB).`,
+            `Fjernet ${packId} (frigjorde ${res.freedGb.toFixed(2)} GB).`
+          )
+        )
       } else {
-        setFeedback(`Remove failed: ${res.error || 'Unknown error'}`)
+        setFeedback(`${t(lang, 'Remove failed', 'Fjerning feilet')}: ${res.error || 'Unknown error'}`)
       }
       await refreshLocal3D()
     } finally {
@@ -117,7 +219,7 @@ export const SettingsModal: React.FC = () => {
       } else {
         const res = await api.startLocal3DEngine({ comfyuiUrl: settings.comfyuiUrl })
         if (!res.success) {
-          setFeedback(res.error || 'Could not start ComfyUI.')
+          setFeedback(res.error || t(lang, 'Could not start ComfyUI.', 'Kunne ikke starte ComfyUI.'))
         }
       }
       await refreshLocal3D()
@@ -135,29 +237,163 @@ export const SettingsModal: React.FC = () => {
     }
   }
 
-  const installedIds = new Set((status?.installedPacks ?? []).map((p) => p.id))
+  const isBatchBusy = busyAction === 'install-selected'
+
+  const renderPackCard = (pack: Local3DPackDefinition) => {
+    const isInstalled = installedIds.has(pack.id)
+    const prog = progressMap[pack.id]
+    const isInstalling =
+      busyAction === `install:${pack.id}` ||
+      (prog && !prog.done && !prog.error)
+    const localized = getPackLocalizedText(lang, pack.id)
+    const badge = getRequirementBadge(lang, pack.requirement)
+    const missingCore = pack.requiresCore && !coreReady && pack.installable && !isInstalled
+    const actualGb = storage?.packSizesGb?.[pack.id]
+    const checked = isPackChecked(pack)
+    const checkboxDisabled =
+      isInstalled || !pack.installable || pack.requirement === 'required' || isBatchBusy
+
+    return (
+      <div
+        key={pack.id}
+        className={`rounded-lg border p-2.5 flex items-start justify-between gap-2.5 transition ${
+          pack.requirement === 'coming_soon'
+            ? 'border-slate-800/80 bg-slate-950/35 opacity-75'
+            : checked && !isInstalled
+            ? 'border-sky-700/70 bg-sky-950/20'
+            : 'border-slate-800 bg-slate-950/70'
+        }`}
+      >
+        <div className="pt-0.5 shrink-0">
+          <input
+            type="checkbox"
+            checked={checked}
+            disabled={checkboxDisabled}
+            onChange={() => toggleOptionalPack(pack.id)}
+            className="w-4 h-4 accent-sky-500 rounded cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+            title={
+              pack.requirement === 'required'
+                ? t(lang, 'Required pack', 'Påkrevd pakke')
+                : isInstalled
+                ? t(lang, 'Already installed', 'Allerede installert')
+                : !pack.installable
+                ? t(lang, 'Coming soon', 'Kommer snart')
+                : t(lang, 'Include in download', 'Ta med i nedlasting')
+            }
+          />
+        </div>
+
+        <div className="min-w-0 space-y-1 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${badge.className}`}>
+              {badge.label}
+            </span>
+            <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+              {localized.stepLabel}
+            </span>
+            <span className="text-[11px] font-semibold text-slate-100">{localized.title}</span>
+            {isInstalled && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+          </div>
+          <p className="text-[10px] text-slate-300 leading-relaxed">{localized.description}</p>
+          <p className="text-[9px] text-slate-500">
+            {pack.technicalName} ·{' '}
+            <span className="text-slate-300 font-medium">
+              ~{actualGb ? `${actualGb.toFixed(2)}` : pack.estimatedSizeGb} GB
+            </span>{' '}
+            {t(lang, 'disk', 'lagring')}
+            {pack.vramRequiredGb > 0 ? ` · ~${pack.vramRequiredGb} GB VRAM` : ''}
+          </p>
+          {localized.statusNote && (
+            <p className="text-[9px] text-amber-300/90 flex items-center gap-1">
+              <Clock className="w-2.5 h-2.5 shrink-0" />
+              {localized.statusNote}
+            </p>
+          )}
+          {isInstalling && prog && (
+            <div className="pt-1 space-y-1">
+              <div className="h-1.5 bg-slate-800 rounded overflow-hidden">
+                <div
+                  className="h-full bg-sky-500 transition-all"
+                  style={{ width: `${Math.min(100, Math.max(0, prog.percent))}%` }}
+                />
+              </div>
+              <div className="text-[9px] text-sky-300">{prog.statusText}</div>
+            </div>
+          )}
+        </div>
+
+        <div className="shrink-0 pt-0.5">
+          {isInstalled ? (
+            <button
+              type="button"
+              disabled={busyAction === `remove:${pack.id}` || isBatchBusy}
+              onClick={() => void handleUninstallPack(pack.id)}
+              className="px-2 py-1 rounded bg-slate-800 hover:bg-rose-950/70 text-slate-300 hover:text-rose-200 border border-slate-700 text-[10px] flex items-center gap-1 disabled:opacity-45"
+            >
+              <Trash2 className="w-3 h-3" />
+              {t(lang, 'Remove', 'Fjern')}
+            </button>
+          ) : !pack.installable ? (
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-500 text-[10px] font-medium">
+              <Clock className="w-3 h-3" />
+              {t(lang, 'Soon', 'Snart')}
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={Boolean(isInstalling) || isBatchBusy || missingCore}
+              onClick={() => void handleInstallPack(pack.id)}
+              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-sky-600 disabled:opacity-40 text-slate-100 border border-slate-700 hover:border-sky-500 text-[10px] font-medium flex items-center gap-1 transition"
+              title={
+                missingCore
+                  ? t(lang, 'Install ComfyUI Base first (or use Install Selected below)', 'Installer ComfyUI Base først (eller bruk Installer valgte nedenfor)')
+                  : t(lang, 'Install this pack only', 'Installer bare denne pakken')
+              }
+            >
+              {isInstalling ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Download className="w-3 h-3" />
+              )}
+              {isInstalling ? t(lang, 'Installing...', 'Installerer...') : t(lang, 'Install', 'Installer')}
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl max-h-[88vh] bg-slate-900 border border-slate-700 rounded-xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-2xl max-h-[92vh] bg-slate-900 border border-slate-700 rounded-xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
+        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0 gap-3">
           <div className="flex items-center gap-2">
             <Cpu className="w-4 h-4 text-sky-400" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-100">Local GPU Studio Settings</h2>
+              <h2 className="text-sm font-semibold text-slate-100">
+                {t(lang, 'Local GPU Studio Settings', 'Innstillinger – Lokal GPU-studio')}
+              </h2>
               <p className="text-[10px] text-slate-400">
-                100% local pipeline (ComfyUI) · Optimized for 12 GB VRAM (RTX 4070 / 4070 Ti)
+                {t(
+                  lang,
+                  '100% local pipeline (ComfyUI) · Optimized for 12 GB VRAM (RTX 4070 / 4070 Ti)',
+                  '100 % lokal pipeline (ComfyUI) · Optimalisert for 12 GB VRAM (RTX 4070 / 4070 Ti)'
+                )}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setOpen(false)}
-            className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <LanguageToggle />
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100"
+              title={t(lang, 'Close', 'Lukk')}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
@@ -167,6 +403,21 @@ export const SettingsModal: React.FC = () => {
               {feedback}
             </div>
           )}
+
+          {/* Setup guide summary */}
+          <section className="rounded-lg border border-sky-900/60 bg-sky-950/25 p-3 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-sky-200">
+              <Info className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              {t(lang, 'Quick Setup Guide', 'Rask installasjonsguide')}
+            </div>
+            <p className="text-[10px] text-slate-300 leading-relaxed">
+              {t(
+                lang,
+                'Check the optional packs you want below, verify total disk space, and click "Install Selected". Required packs (ComfyUI + Pixal3D) are always included for Image → 3D.',
+                'Huk av de valgfrie pakkene du vil ha nedenfor, sjekk samlet diskplass, og klikk «Installer valgte». Påkrevde pakker (ComfyUI + Pixal3D) er alltid med for Bilde → 3D.'
+              )}
+            </p>
+          </section>
 
           {/* Engine Status & Controls */}
           <section className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
@@ -180,8 +431,10 @@ export const SettingsModal: React.FC = () => {
                   }`}
                 />
                 <span className="text-xs font-semibold text-slate-100">
-                  ComfyUI Local Engine:{' '}
-                  {status?.running || localEngineHealth.comfyui === 'online' ? 'Running' : 'Stopped'}
+                  {t(lang, 'ComfyUI Local Engine', 'ComfyUI lokal motor')}:{' '}
+                  {status?.running || localEngineHealth.comfyui === 'online'
+                    ? t(lang, 'Running', 'Kjører')
+                    : t(lang, 'Stopped', 'Stoppet')}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -189,7 +442,7 @@ export const SettingsModal: React.FC = () => {
                   type="button"
                   onClick={() => void refreshLocal3D()}
                   className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
-                  title="Refresh status"
+                  title={t(lang, 'Refresh status', 'Oppdater status')}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
@@ -210,7 +463,7 @@ export const SettingsModal: React.FC = () => {
                   ) : (
                     <Play className="w-3 h-3" />
                   )}
-                  {status?.running ? 'Stop' : 'Start ComfyUI'}
+                  {status?.running ? t(lang, 'Stop', 'Stopp') : t(lang, 'Start ComfyUI', 'Start ComfyUI')}
                 </button>
               </div>
             </div>
@@ -226,7 +479,9 @@ export const SettingsModal: React.FC = () => {
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[10px] text-slate-400">Optional Effigy URL (Rig/Anim)</span>
+                <span className="text-[10px] text-slate-400">
+                  {t(lang, 'Optional Effigy URL (Rig/Anim)', 'Valgfri Effigy URL (Rig/Anim)')}
+                </span>
                 <input
                   type="text"
                   value={settings.effigyUrl}
@@ -237,56 +492,32 @@ export const SettingsModal: React.FC = () => {
             </div>
           </section>
 
-          {/* Hi3D v1.0 Defaults */}
-          <section className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2">
-            <h3 className="text-xs font-semibold text-slate-100">Hi3D v1.0 Refiner Defaults</h3>
-            <p className="text-[10px] text-slate-400">
-              Hi3D v1.0 (Sparc3D) refines your coarse Trellis 2 mesh using the matching 2D image.
-              1536³ is disabled because it requires 24 GB+ VRAM.
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="text-[10px] text-slate-400">Default Resolution</span>
-                <select
-                  value={settings.hi3dResolution}
-                  onChange={(e) =>
-                    updateSettings({ hi3dResolution: e.target.value as '512' | '1024' })
-                  }
-                  className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-100"
-                >
-                  <option value="1024">1024³ · 2-pass (Best quality)</option>
-                  <option value="512">512³ · 1-pass (Fast & safest)</option>
-                </select>
-              </label>
-              <label className="space-y-1">
-                <span className="text-[10px] text-slate-400">Weight Precision</span>
-                <select
-                  value={settings.hi3dWeightDtype}
-                  onChange={(e) =>
-                    updateSettings({ hi3dWeightDtype: e.target.value as 'fp16' | 'fp8' })
-                  }
-                  className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-100"
-                >
-                  <option value="fp8">fp8 (~2 GB/transformer · Best for 1024³ on 12 GB)</option>
-                  <option value="fp16">fp16 (~3.7 GB/transformer · Best for 512³)</option>
-                </select>
-              </label>
-            </div>
-          </section>
-
           {/* Storage Location */}
           <section className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5 flex-wrap">
                 <HardDrive className="w-3.5 h-3.5 text-slate-400" />
-                Local Model Storage
+                {t(lang, 'Engine & Model Storage Folder', 'Lagringsmappe for motor og modeller')}
+                {storage?.isPortableDir && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-700/60 text-emerald-300">
+                    {t(lang, 'Portable (App Folder)', 'Portabel (App-mappe)')}
+                  </span>
+                )}
               </div>
-              <div className="text-[10px] text-slate-400 truncate">
-                {storage?.path ?? 'Default userData/local-3d-engine'}
-                {storage ? ` · ${storage.usedGb.toFixed(1)} GB used` : ''}
+              <div className="text-[10px] text-slate-300 truncate" title={storage?.path}>
+                {storage?.path ?? 'local-3d-engine'}
+              </div>
+              <div className="text-[9px] text-slate-500">
+                {storage ? `${storage.usedGb.toFixed(1)} GB ${t(lang, 'used', 'brukt')}` : ''}
                 {storage?.diskFreeGb !== null && storage?.diskFreeGb !== undefined
-                  ? ` · ${storage.diskFreeGb.toFixed(0)} GB free`
+                  ? ` · ${storage.diskFreeGb.toFixed(0)} GB ${t(lang, 'free', 'ledig')}`
                   : ''}
+                {' · '}
+                {t(
+                  lang,
+                  'Choose any fast SSD folder before downloading (~13–25 GB).',
+                  'Velg gjerne en rask SSD-mappe før nedlasting (~13–25 GB).'
+                )}
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -296,36 +527,95 @@ export const SettingsModal: React.FC = () => {
                 className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] flex items-center gap-1"
               >
                 <FolderOpen className="w-3 h-3" />
-                Open
+                {t(lang, 'Open', 'Åpne')}
               </button>
               <button
                 type="button"
                 onClick={() => void handleChooseFolder()}
                 className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px]"
               >
-                Change
+                {t(lang, 'Change', 'Endre')}
+              </button>
+            </div>
+          </section>
+
+          {/* Default Projects Folder */}
+          <section className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 flex items-center justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+                <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
+                {t(lang, 'Default Projects Folder', 'Standard prosjektmappe')}
+              </div>
+              <div className="text-[10px] text-slate-300 truncate" title={defaultProjectsDir}>
+                {defaultProjectsDir || t(lang, 'Documents/PromptRig3D Projects', 'Dokumenter/PromptRig3D Projects')}
+              </div>
+              <div className="text-[9px] text-slate-500">
+                {t(
+                  lang,
+                  'New project creation always opens here instead of the last export folder.',
+                  'Nye prosjekter åpner alltid her i stedet for siste eksportmappe.'
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (defaultProjectsDir) void api?.openProjectFolder(defaultProjectsDir)
+                }}
+                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] flex items-center gap-1"
+              >
+                <FolderOpen className="w-3 h-3" />
+                {t(lang, 'Open', 'Åpne')}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!api?.chooseDefaultProjectsFolder) return
+                  const res = await api.chooseDefaultProjectsFolder()
+                  if (!res.canceled && res.path) {
+                    setDefaultProjectsDir(res.path)
+                  }
+                }}
+                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px]"
+              >
+                {t(lang, 'Change', 'Endre')}
               </button>
             </div>
           </section>
 
           {/* Model Packs */}
-          <section className="space-y-2">
+          <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-slate-200">Local Model Packs (On-Demand)</h3>
+              <h3 className="text-xs font-semibold text-slate-200">
+                {t(lang, 'Local AI Model Packs', 'Lokale AI-modellpakker')}
+              </h3>
               {(installedIds.size > 0 || (storage?.usedGb ?? 0) > 0) && (
                 <button
                   type="button"
-                  disabled={busyAction === 'remove-all'}
+                  disabled={busyAction === 'remove-all' || isBatchBusy}
                   onClick={async () => {
                     if (!api) return
+                    const ok = window.confirm(
+                      t(
+                        lang,
+                        'Delete all downloaded ComfyUI engine and model files from disk?',
+                        'Slette alle nedlastede ComfyUI- og modellfiler fra disken?'
+                      )
+                    )
+                    if (!ok) return
                     setBusyAction('remove-all')
                     setFeedback(null)
                     try {
                       const res = await api.uninstallAllLocal3D()
                       setFeedback(
                         res.success
-                          ? `Removed all local engine & model files (freed ${res.freedGb.toFixed(2)} GB).`
-                          : `Uninstall failed: ${res.error || 'Unknown error'}`
+                          ? t(
+                              lang,
+                              `Removed all local engine & model files (freed ${res.freedGb.toFixed(2)} GB).`,
+                              `Fjernet alle motor- og modellfiler (frigjorde ${res.freedGb.toFixed(2)} GB).`
+                            )
+                          : `${t(lang, 'Uninstall failed', 'Avinstallering feilet')}: ${res.error || 'Unknown error'}`
                       )
                       await refreshLocal3D()
                     } finally {
@@ -335,85 +625,107 @@ export const SettingsModal: React.FC = () => {
                   className="px-2 py-1 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-800/70 text-[10px] font-medium flex items-center gap-1 disabled:opacity-40"
                 >
                   <Trash2 className="w-3 h-3" />
-                  {busyAction === 'remove-all' ? 'Removing...' : 'Uninstall All'}
+                  {busyAction === 'remove-all'
+                    ? t(lang, 'Removing...', 'Fjerner...')
+                    : t(lang, 'Uninstall All', 'Avinstaller alt')}
                 </button>
               )}
             </div>
-            <div className="space-y-1.5">
-              {packs.map((pack) => {
-                const isInstalled = installedIds.has(pack.id)
-                const prog = progressMap[pack.id]
-                const isInstalling = busyAction === `install:${pack.id}` || (prog && !prog.done && !prog.error)
-                return (
-                  <div
-                    key={pack.id}
-                    className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] font-semibold text-slate-100 truncate">
-                          {pack.title}
-                        </span>
-                        {isInstalled && (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        )}
-                      </div>
-                      <p className="text-[10px] text-slate-400">{pack.description}</p>
-                      <p className="text-[9px] text-slate-500">
-                        {pack.technicalName} · ~{pack.estimatedSizeGb} GB disk · ~{pack.vramRequiredGb} GB VRAM
-                      </p>
-                      {isInstalling && prog && (
-                        <div className="pt-1 space-y-1">
-                          <div className="h-1.5 bg-slate-800 rounded overflow-hidden">
-                            <div
-                              className="h-full bg-sky-500 transition-all"
-                              style={{ width: `${Math.min(100, Math.max(0, prog.percent))}%` }}
-                            />
-                          </div>
-                          <div className="text-[9px] text-sky-300">{prog.statusText}</div>
-                        </div>
-                      )}
-                    </div>
 
-                    <div className="shrink-0">
-                      {isInstalled ? (
-                        <button
-                          type="button"
-                          disabled={busyAction === `remove:${pack.id}`}
-                          onClick={() => void handleUninstallPack(pack.id)}
-                          className="px-2 py-1 rounded bg-slate-800 hover:bg-rose-950/70 text-slate-300 hover:text-rose-200 border border-slate-700 text-[10px] flex items-center gap-1"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          Remove
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={Boolean(isInstalling)}
-                          onClick={() => void handleInstallPack(pack.id)}
-                          className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-[10px] font-medium flex items-center gap-1"
-                        >
-                          {isInstalling ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Download className="w-3 h-3" />
-                          )}
-                          {isInstalling ? 'Installing...' : 'Install'}
-                        </button>
+            {/* Live Selected Total + Batch Install Bar */}
+            <div className="rounded-lg border border-sky-700/60 bg-slate-950/90 p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="text-[11px] font-semibold text-slate-100">
+                  {packsToInstall.length > 0
+                    ? t(
+                        lang,
+                        `To download: ${packsToInstall.length} pack${packsToInstall.length > 1 ? 's' : ''} · ~${totalSelectedDownloadGb.toFixed(1)} GB`,
+                        `Å laste ned: ${packsToInstall.length} pakke${packsToInstall.length > 1 ? 'r' : ''} · ~${totalSelectedDownloadGb.toFixed(1)} GB`
+                      )
+                    : t(
+                        lang,
+                        'All selected packs are installed!',
+                        'Alle valgte pakker er allerede installert!'
                       )}
-                    </div>
-                  </div>
-                )
-              })}
+                </div>
+                <div className={`text-[9px] ${hasEnoughDiskSpace ? 'text-slate-400' : 'text-rose-300'}`}>
+                  {t(
+                    lang,
+                    `Total selected footprint: ~${totalSelectedInstalledAndPendingGb.toFixed(1)} GB`,
+                    `Total plass for valgte pakker: ~${totalSelectedInstalledAndPendingGb.toFixed(1)} GB`
+                  )}
+                  {storage?.diskFreeGb !== null && storage?.diskFreeGb !== undefined
+                    ? ` · ${storage.diskFreeGb.toFixed(0)} GB ${t(lang, 'free', 'ledig')}`
+                    : ''}
+                  {!hasEnoughDiskSpace
+                    ? ` · ${t(lang, 'Low disk space!', 'For lite ledig diskplass!')}`
+                    : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={packsToInstall.length === 0 || isBatchBusy || !hasEnoughDiskSpace}
+                onClick={() => void handleInstallSelected()}
+                className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] font-semibold flex items-center gap-1.5 shadow transition shrink-0"
+              >
+                {isBatchBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                {isBatchBusy
+                  ? t(lang, 'Installing selected...', 'Installerer valgte...')
+                  : packsToInstall.length > 0
+                  ? t(
+                      lang,
+                      `Install Selected (${totalSelectedDownloadGb.toFixed(1)} GB)`,
+                      `Installer valgte (${totalSelectedDownloadGb.toFixed(1)} GB)`
+                    )
+                  : t(lang, 'Nothing to install', 'Alt er installert')}
+              </button>
+            </div>
+
+            {/* Required */}
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-rose-300">
+                {t(lang, 'Required (Core Image → 3D)', 'Påkrevd (Kjerne for Bilde → 3D)')}
+              </div>
+              {requiredPacks.map(renderPackCard)}
+            </div>
+
+            {/* Recommended & Optional */}
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-300">
+                {t(lang, 'Recommended & Optional (Check what you want)', 'Anbefalt og valgfritt (Huk av det du vil ha)')}
+              </div>
+              {optionalPacks.map(renderPackCard)}
+            </div>
+
+            {/* Coming Soon */}
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-300/90">
+                {t(
+                  lang,
+                  'Coming Soon (Untested / Pending Nodes)',
+                  'Kommer snart (Ikke testet / Venter på nodes)'
+                )}
+              </div>
+              {comingSoonPacks.map(renderPackCard)}
             </div>
           </section>
 
           {/* MCP Server */}
           <section className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 flex items-center justify-between">
             <div>
-              <div className="text-xs font-semibold text-slate-100">Local MCP Server</div>
+              <div className="text-xs font-semibold text-slate-100">
+                {t(lang, 'Local MCP Server', 'Lokal MCP-server')}
+              </div>
               <div className="text-[10px] text-slate-400">
-                Allows external tools on 127.0.0.1:{settings.mcpPort} to inspect/export the scene.
+                {t(
+                  lang,
+                  `Allows external tools on 127.0.0.1:${settings.mcpPort} to inspect/export the scene.`,
+                  `Lar eksterne verktøy på 127.0.0.1:${settings.mcpPort} lese/eksportere scenen.`
+                )}
               </div>
             </div>
             <input
@@ -431,11 +743,13 @@ export const SettingsModal: React.FC = () => {
               onClick={() => setShowLogs((v) => !v)}
               className="text-[11px] font-medium text-slate-300 hover:text-slate-100"
             >
-              {showLogs ? 'Hide Advanced ComfyUI Logs' : 'Show Advanced ComfyUI Logs'}
+              {showLogs
+                ? t(lang, 'Hide Advanced ComfyUI Logs', 'Skjul avanserte ComfyUI-logger')
+                : t(lang, 'Show Advanced ComfyUI Logs', 'Vis avanserte ComfyUI-logger')}
             </button>
             {showLogs && (
               <pre className="max-h-40 overflow-auto rounded bg-black/60 border border-slate-800 p-2 text-[9px] text-slate-300 font-mono whitespace-pre-wrap">
-                {logs.length > 0 ? logs.slice(-80).join('\n') : 'No logs yet.'}
+                {logs.length > 0 ? logs.slice(-80).join('\n') : t(lang, 'No logs yet.', 'Ingen logger ennå.')}
               </pre>
             )}
           </section>
@@ -447,7 +761,7 @@ export const SettingsModal: React.FC = () => {
             onClick={() => setOpen(false)}
             className="px-3.5 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
           >
-            Done
+            {t(lang, 'Done', 'Ferdig')}
           </button>
         </div>
       </div>

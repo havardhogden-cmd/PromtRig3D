@@ -22,8 +22,10 @@ export interface PromptRigProject {
   }
   chatMessages: ChatMessage[]
   phase2Assets: {
+    activeModelFile?: string | null
     glbRefs?: string[]
     fbxRefs?: string[]
+    conceptRefs?: string[]
     riggedModelUrl?: string | null
     animationClips?: string[]
   }
@@ -69,20 +71,21 @@ export function stepNumberToStage(step: number): PipelineStage {
   }
 }
 
-export function getStepBadgeLabel(step: number): string {
+export function getStepBadgeLabel(step: number, lang: 'en' | 'no' = 'en'): string {
+  const no = lang === 'no'
   switch (step) {
     case 1:
-      return 'Step 1: 2D'
+      return no ? 'Steg 1: 2D' : 'Step 1: 2D'
     case 2:
-      return 'Step 2: 3D'
+      return no ? 'Steg 2: 3D' : 'Step 2: 3D'
     case 3:
-      return 'Step 3: Topology'
+      return no ? 'Steg 3: Topologi' : 'Step 3: Topology'
     case 4:
-      return 'Step 4: Rigging'
+      return no ? 'Steg 4: Rigging' : 'Step 4: Rigging'
     case 5:
-      return 'Step 5: Animation'
+      return no ? 'Steg 5: Animasjon' : 'Step 5: Animation'
     default:
-      return 'Step 2: 3D'
+      return no ? 'Steg 2: 3D' : 'Step 2: 3D'
   }
 }
 
@@ -114,13 +117,40 @@ export function loadRecentProjects(): PromptRigProject[] {
   }
 }
 
+function stripHeavyNodeTextures(nodes: Record<string, SceneNodeData>): Record<string, SceneNodeData> {
+  const out: Record<string, SceneNodeData> = {}
+  for (const [id, node] of Object.entries(nodes)) {
+    if (node.externalGeometryId && node.material) {
+      const {
+        mapDataUrl: _m,
+        roughnessMapDataUrl: _r,
+        metalnessMapDataUrl: _mt,
+        normalMapDataUrl: _n,
+        aoMapDataUrl: _ao,
+        ...restMat
+      } = node.material
+      out[id] = { ...node, material: restMat }
+    } else {
+      out[id] = node
+    }
+  }
+  return out
+}
+
 function saveRecentProjectsList(list: PromptRigProject[]): void {
+  const sanitized = list.slice(0, MAX_RECENT_PROJECTS).map((p) => ({
+    ...p,
+    scene: {
+      ...p.scene,
+      nodes: stripHeavyNodeTextures(p.scene.nodes)
+    }
+  }))
   try {
-    localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(list.slice(0, MAX_RECENT_PROJECTS)))
+    localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(sanitized))
   } catch {
-    // If localStorage quota is tight because of large base64 images, trim heavy thumbnails on older items
+    // If localStorage quota is tight because of large base64 images, trim heavy history images
     try {
-      const compact = list.slice(0, MAX_RECENT_PROJECTS).map((p, idx) =>
+      const compact = sanitized.map((p, idx) =>
         idx === 0
           ? p
           : {

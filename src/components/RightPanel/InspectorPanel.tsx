@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Sliders, Palette, Move3d, Ruler } from 'lucide-react'
 import { useEditorStore } from '../../store/useEditorStore'
 import { computeObjectDimensions } from '../../utils/sceneRegistry'
+import { t } from '../../utils/i18n'
 
 const RAD_TO_DEG = 180 / Math.PI
 const DEG_TO_RAD = Math.PI / 180
@@ -13,6 +14,7 @@ export const InspectorPanel: React.FC = () => {
   const updateNodeMaterial = useEditorStore((s) => s.updateNodeMaterial)
   const updateNodeParameter = useEditorStore((s) => s.updateNodeParameter)
   const scaleObjectToHeightCm = useEditorStore((s) => s.scaleObjectToHeightCm)
+  const lang = useEditorStore((s) => s.settings.language)
 
   const primaryId = selectedIds[0] ?? null
   const node = primaryId ? nodes[primaryId] : null
@@ -47,11 +49,15 @@ export const InspectorPanel: React.FC = () => {
       <div className="flex-1 flex flex-col bg-slate-900">
         <div className="px-2.5 py-2 border-b border-slate-800">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Inspector
+            {t(lang, 'Inspector', 'Inspektør')}
           </span>
         </div>
         <div className="flex-1 flex items-center justify-center p-4 text-center text-xs text-slate-500">
-          Select an object in the 3D viewport or Outliner to edit its transform, materials, and parameters.
+          {t(
+            lang,
+            'Select an object in the 3D viewport or Outliner to edit its transform, materials, and parameters.',
+            'Velg et objekt i 3D-visningen eller scene-oversikten for å endre posisjon, materialer og parametere.'
+          )}
         </div>
       </div>
     )
@@ -75,7 +81,7 @@ export const InspectorPanel: React.FC = () => {
     <div className="flex-1 flex flex-col min-h-0 bg-slate-900">
       <div className="px-2.5 py-2 border-b border-slate-800 flex items-center justify-between">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Inspector
+          {t(lang, 'Inspector', 'Inspektør')}
         </span>
         <span className="text-[11px] text-sky-400 font-medium truncate max-w-[160px]">
           {node.name}
@@ -88,23 +94,23 @@ export const InspectorPanel: React.FC = () => {
           <div className="flex items-center justify-between text-[11px]">
             <span className="flex items-center gap-1 font-semibold text-slate-300">
               <Ruler className="w-3.5 h-3.5 text-sky-400" />
-              <span>Dimensions (1 unit = 1 m)</span>
+              <span>{t(lang, 'Dimensions (1 unit = 1 m)', 'Dimensjoner (1 enhet = 1 m)')}</span>
             </span>
             <span className="text-[10px] text-slate-400 font-mono">
-              {dims[1].toFixed(2)} m tall
+              {dims[1].toFixed(2)} m {t(lang, 'tall', 'høy')}
             </span>
           </div>
           <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
             <div className="bg-slate-900 rounded py-1 border border-slate-800/80">
-              <div className="text-slate-500">Height</div>
+              <div className="text-slate-500">{t(lang, 'Height', 'Høyde')}</div>
               <div className="text-sky-300 font-semibold">{Math.round(dims[1] * 100)} cm</div>
             </div>
             <div className="bg-slate-900 rounded py-1 border border-slate-800/80">
-              <div className="text-slate-500">Width</div>
+              <div className="text-slate-500">{t(lang, 'Width', 'Bredde')}</div>
               <div className="text-slate-200">{Math.round(dims[0] * 100)} cm</div>
             </div>
             <div className="bg-slate-900 rounded py-1 border border-slate-800/80">
-              <div className="text-slate-500">Depth</div>
+              <div className="text-slate-500">{t(lang, 'Depth', 'Dybde')}</div>
               <div className="text-slate-200">{Math.round(dims[2] * 100)} cm</div>
             </div>
           </div>
@@ -119,7 +125,9 @@ export const InspectorPanel: React.FC = () => {
             }}
             className="flex items-center gap-1.5 pt-0.5"
           >
-            <label className="text-[10px] text-slate-400 shrink-0">Scale height (cm):</label>
+            <label className="text-[10px] text-slate-400 shrink-0">
+              {t(lang, 'Scale height (cm):', 'Skaler høyde (cm):')}
+            </label>
             <input
               type="number"
               min={1}
@@ -132,7 +140,7 @@ export const InspectorPanel: React.FC = () => {
               type="submit"
               className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-medium transition"
             >
-              Apply
+              {t(lang, 'Apply', 'Bruk')}
             </button>
           </form>
         </section>
@@ -141,12 +149,12 @@ export const InspectorPanel: React.FC = () => {
         <section className="space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
             <Move3d className="w-3.5 h-3.5 text-sky-400" />
-            <span>Transform</span>
+            <span>{t(lang, 'Transform', 'Transformasjon')}</span>
           </div>
 
           {/* Position */}
           <div className="space-y-1">
-            <div className="text-[10px] text-slate-400">Position (m)</div>
+            <div className="text-[10px] text-slate-400">{t(lang, 'Position (m)', 'Posisjon (m)')}</div>
             <div className="grid grid-cols-3 gap-1">
               {axes.map((axis, idx) => (
                 <label key={axis} className="flex items-center bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5">
@@ -165,7 +173,7 @@ export const InspectorPanel: React.FC = () => {
 
           {/* Rotation (Degrees) */}
           <div className="space-y-1">
-            <div className="text-[10px] text-slate-400">Rotation (°)</div>
+            <div className="text-[10px] text-slate-400">{t(lang, 'Rotation (°)', 'Rotasjon (°)')}</div>
             <div className="grid grid-cols-3 gap-1">
               {axes.map((axis, idx) => (
                 <label key={axis} className="flex items-center bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5">
@@ -184,7 +192,7 @@ export const InspectorPanel: React.FC = () => {
 
           {/* Scale */}
           <div className="space-y-1">
-            <div className="text-[10px] text-slate-400">Scale</div>
+            <div className="text-[10px] text-slate-400">{t(lang, 'Scale', 'Skala')}</div>
             <div className="grid grid-cols-3 gap-1">
               {axes.map((axis, idx) => (
                 <label key={axis} className="flex items-center bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5">
@@ -207,11 +215,11 @@ export const InspectorPanel: React.FC = () => {
           <section className="space-y-2.5 pt-2 border-t border-slate-800">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
               <Palette className="w-3.5 h-3.5 text-sky-400" />
-              <span>Material (PBR)</span>
+              <span>{t(lang, 'Material (PBR)', 'Materiale (PBR)')}</span>
             </div>
 
             <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-400">Base Color</span>
+              <span className="text-xs text-slate-400">{t(lang, 'Base Color', 'Grunnfarge')}</span>
               <div className="flex items-center gap-1.5">
                 <input
                   type="color"
@@ -262,7 +270,7 @@ export const InspectorPanel: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-between pt-1">
-              <span className="text-xs text-slate-400">Emissive Color</span>
+              <span className="text-xs text-slate-400">{t(lang, 'Emissive Color', 'Glødefarge')}</span>
               <input
                 type="color"
                 value={node.material.emissive}
@@ -273,7 +281,7 @@ export const InspectorPanel: React.FC = () => {
 
             <div className="space-y-1">
               <div className="flex justify-between text-[11px]">
-                <span className="text-slate-400">Emissive Intensity</span>
+                <span className="text-slate-400">{t(lang, 'Emissive Intensity', 'Glødestyrke')}</span>
                 <span className="font-mono text-slate-300">
                   {node.material.emissiveIntensity.toFixed(2)}
                 </span>

@@ -22,6 +22,8 @@ import {
 } from 'lucide-react'
 import { useEditorStore } from '../../store/useEditorStore'
 import { importModelFromBuffer } from '../../utils/importUtils'
+import { t } from '../../utils/i18n'
+import { LanguageToggle } from './LanguageToggle'
 
 export const TopToolbar: React.FC = () => {
   const transformMode = useEditorStore((s) => s.transformMode)
@@ -51,6 +53,8 @@ export const TopToolbar: React.FC = () => {
   const saveCurrentProject = useEditorStore((s) => s.saveCurrentProject)
   const renameActiveProject = useEditorStore((s) => s.renameActiveProject)
   const closeProjectToHub = useEditorStore((s) => s.closeProjectToHub)
+  const settings = useEditorStore((s) => s.settings)
+  const lang = settings.language
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [editingName, setEditingName] = useState(false)
@@ -59,7 +63,7 @@ export const TopToolbar: React.FC = () => {
 
   const handleSaveQuick = () => {
     saveCurrentProject()
-    setStatusMsg('Saved!')
+    setStatusMsg(t(lang, 'Saved!', 'Lagret!'))
     setTimeout(() => setStatusMsg(null), 1800)
   }
 
@@ -67,8 +71,8 @@ export const TopToolbar: React.FC = () => {
     saveCurrentProject()
     const json = serializeProject()
     const safeFileName = `${(activeProjectName || 'project').replace(/[^a-zA-Z0-9_-]+/g, '_')}.prig.json`
-    if (window.forge3d) {
-      const res = await window.forge3d.saveProject(json, safeFileName)
+    if (window.promptrig3d) {
+      const res = await window.promptrig3d.saveProject(json, safeFileName)
       if (!res.canceled && res.filePath) {
         setStatusMsg('Saved to file!')
         setTimeout(() => setStatusMsg(null), 2000)
@@ -89,7 +93,11 @@ export const TopToolbar: React.FC = () => {
   const handleBackToHub = () => {
     if (hasUnsavedChanges) {
       const leave = window.confirm(
-        `Project "${activeProjectName}" has unsaved changes. Return to Projects without saving?`
+        t(
+          lang,
+          `Project "${activeProjectName}" has unsaved changes. Return to Projects without saving?`,
+          `Prosjektet "${activeProjectName}" har ulagrede endringer. Gå tilbake uten å lagre?`
+        )
       )
       if (!leave) return
     }
@@ -97,8 +105,8 @@ export const TopToolbar: React.FC = () => {
   }
 
   const handleOpenProject = async () => {
-    if (window.forge3d) {
-      const res = await window.forge3d.openProject()
+    if (window.promptrig3d) {
+      const res = await window.promptrig3d.openProject()
       if (res.canceled) return
       if (res.content) {
         const loaded = loadProject(res.content)
@@ -158,17 +166,17 @@ export const TopToolbar: React.FC = () => {
   }
 
   return (
-    <header className="h-11 bg-slate-900 border-b border-slate-800 px-2.5 flex items-center justify-between gap-2 shrink-0">
+    <header className="h-11 bg-slate-900 border-b border-slate-800 px-2 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
       {/* Left: Back to Hub, Project Name, Save & Export */}
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1 min-w-0 shrink-0">
         <button
           type="button"
           onClick={handleBackToHub}
-          title="Back to Home / Projects"
+          title={t(lang, 'Back to Home / Projects', 'Tilbake til prosjekter')}
           className="flex items-center gap-1 px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700/80 text-xs font-medium transition shrink-0"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Projects</span>
+          <span className="hidden sm:inline">{t(lang, 'Projects', 'Prosjekter')}</span>
         </button>
 
         <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950/70 border border-slate-800 max-w-[170px] shrink-0">
@@ -214,16 +222,16 @@ export const TopToolbar: React.FC = () => {
 
         <button
           onClick={handleSaveQuick}
-          title="Save project (Ctrl+S)"
+          title={t(lang, 'Save project (Ctrl+S)', 'Lagre prosjekt (Ctrl+S)')}
           className="flex items-center gap-1 px-2 py-1 rounded text-xs text-slate-200 hover:text-white bg-slate-800/60 hover:bg-slate-700 border border-slate-700/60 transition shrink-0"
         >
           <Save className="w-3.5 h-3.5 text-emerald-400" />
-          <span className="hidden md:inline">{statusMsg ?? 'Save'}</span>
+          <span className="hidden md:inline">{statusMsg ?? t(lang, 'Save', 'Lagre')}</span>
         </button>
 
         <button
           onClick={handleSaveProjectFile}
-          title="Save to file (.prig.json)"
+          title={t(lang, 'Save to file (.prig.json)', 'Lagre til fil (.prig.json)')}
           className="flex items-center gap-1 px-1.5 py-1 rounded text-xs text-slate-300 hover:text-white hover:bg-slate-800 transition shrink-0"
         >
           <FileDown className="w-3.5 h-3.5" />
@@ -232,47 +240,47 @@ export const TopToolbar: React.FC = () => {
 
         <button
           onClick={handleOpenProject}
-          title="Open project (.prig.json) or import 3D model (.fbx, .glb, .gltf)"
+          title={t(lang, 'Open project (.prig.json) or import 3D model (.fbx, .glb, .gltf)', 'Åpne prosjekt (.prig.json) eller importer 3D-modell (.fbx, .glb, .gltf)')}
           className="flex items-center gap-1 px-1.5 py-1 rounded text-xs text-slate-300 hover:text-white hover:bg-slate-800 transition shrink-0"
         >
           <FolderOpen className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">Open</span>
+          <span className="hidden lg:inline">{t(lang, 'Open', 'Åpne')}</span>
         </button>
 
         <button
           onClick={() => setExportModalOpen(true, 'glb')}
-          title="Export game-ready .GLB"
-          className="flex items-center gap-1.5 px-2.5 py-1 ml-1 rounded text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white shadow-sm transition"
+          title={t(lang, 'Export game-ready .GLB', 'Eksporter spillklar .GLB')}
+          className="flex items-center gap-1 px-2 py-1 ml-0.5 rounded text-[11px] font-medium bg-sky-600 hover:bg-sky-500 text-white shadow-sm transition shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>Export .GLB</span>
+          <span>GLB</span>
         </button>
 
         <button
           onClick={() => setExportModalOpen(true, 'fbx')}
-          title="Export ASCII .FBX 7.4 (Blender / Unity)"
-          className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition"
+          title={t(lang, 'Export ASCII .FBX 7.4 (Blender / Unity)', 'Eksporter ASCII .FBX 7.4 (Blender / Unity)')}
+          className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>Export .FBX</span>
+          <span>FBX</span>
         </button>
 
         <button
           onClick={() => setExportModalOpen(true, 'obj')}
           title="Export .OBJ (Quads for Blender)"
-          className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium bg-emerald-700 hover:bg-emerald-600 text-white shadow-sm transition"
+          className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-emerald-700 hover:bg-emerald-600 text-white shadow-sm transition shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>.OBJ (Quads)</span>
+          <span>OBJ</span>
         </button>
       </div>
 
       {/* Center: Transform, Undo/Redo, CSG */}
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 shrink-0">
         <div className="flex items-center bg-slate-950/70 p-0.5 rounded border border-slate-800">
           <button
             onClick={() => setTransformMode('translate')}
-            title="Move (W)"
+            title={t(lang, 'Move (W)', 'Flytt (W)')}
             className={`p-1.5 rounded text-xs transition ${
               transformMode === 'translate'
                 ? 'bg-sky-600 text-white'
@@ -283,7 +291,7 @@ export const TopToolbar: React.FC = () => {
           </button>
           <button
             onClick={() => setTransformMode('rotate')}
-            title="Rotate (E)"
+            title={t(lang, 'Rotate (E)', 'Roter (E)')}
             className={`p-1.5 rounded text-xs transition ${
               transformMode === 'rotate'
                 ? 'bg-sky-600 text-white'
@@ -294,7 +302,7 @@ export const TopToolbar: React.FC = () => {
           </button>
           <button
             onClick={() => setTransformMode('scale')}
-            title="Scale (R)"
+            title={t(lang, 'Scale (R)', 'Skaler (R)')}
             className={`p-1.5 rounded text-xs transition ${
               transformMode === 'scale'
                 ? 'bg-sky-600 text-white'
@@ -310,7 +318,7 @@ export const TopToolbar: React.FC = () => {
         <button
           onClick={duplicateSelected}
           disabled={selectedIds.length === 0}
-          title="Duplicate selected part (Shift+D)"
+          title={t(lang, 'Duplicate selected part (Shift+D)', 'Dupliser valgt del (Shift+D)')}
           className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition"
         >
           <Copy className="w-3.5 h-3.5" />
@@ -318,7 +326,7 @@ export const TopToolbar: React.FC = () => {
         <button
           onClick={deleteSelected}
           disabled={selectedIds.length === 0}
-          title="Delete selected part (Delete)"
+          title={t(lang, 'Delete selected part (Delete)', 'Slett valgt del (Delete)')}
           className="p-1.5 rounded text-slate-300 hover:text-rose-400 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition"
         >
           <Trash2 className="w-3.5 h-3.5" />
@@ -329,7 +337,7 @@ export const TopToolbar: React.FC = () => {
         <button
           onClick={undo}
           disabled={past.length === 0}
-          title="Undo (Ctrl+Z)"
+          title={t(lang, 'Undo (Ctrl+Z)', 'Angre (Ctrl+Z)')}
           className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition"
         >
           <Undo2 className="w-3.5 h-3.5" />
@@ -337,7 +345,7 @@ export const TopToolbar: React.FC = () => {
         <button
           onClick={redo}
           disabled={future.length === 0}
-          title="Redo (Ctrl+Y)"
+          title={t(lang, 'Redo (Ctrl+Y)', 'Gjenta (Ctrl+Y)')}
           className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition"
         >
           <Redo2 className="w-3.5 h-3.5" />
@@ -381,10 +389,10 @@ export const TopToolbar: React.FC = () => {
       </div>
 
       {/* Right: View Helpers & Settings */}
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 shrink-0">
         <button
           onClick={toggleGrid}
-          title="Grid (1 square = 1 meter)"
+          title={t(lang, 'Grid (1 square = 1 meter)', 'Rutenett (1 rute = 1 meter)')}
           className={`p-1.5 rounded text-xs transition ${
             showGrid
               ? 'bg-slate-800 text-sky-400 border border-slate-700'
@@ -395,7 +403,7 @@ export const TopToolbar: React.FC = () => {
         </button>
         <button
           onClick={toggleHumanScale}
-          title="Human silhouette (1.80m scale reference)"
+          title={t(lang, 'Human silhouette (1.80m scale reference)', 'Menneskesilhuett (1,80 m målestokk)')}
           className={`p-1.5 rounded text-xs transition ${
             showHumanScale
               ? 'bg-slate-800 text-sky-400 border border-slate-700'
@@ -406,7 +414,7 @@ export const TopToolbar: React.FC = () => {
         </button>
         <button
           onClick={toggleWireframe}
-          title="Wireframe mode"
+          title={t(lang, 'Wireframe mode', 'Trådnett-modus (Wireframe)')}
           className={`p-1.5 rounded text-xs transition ${
             wireframe
               ? 'bg-slate-800 text-sky-400 border border-slate-700'
@@ -418,13 +426,14 @@ export const TopToolbar: React.FC = () => {
 
         <div className="h-5 w-px bg-slate-800 mx-0.5" />
 
+        <LanguageToggle />
         <button
           onClick={() => setSettingsModalOpen(true)}
-          title="Settings (AI keys, endpoints, and MCP server)"
+          title={t(lang, 'Settings (models, engine, and MCP server)', 'Innstillinger (modeller, motor og MCP-server)')}
           className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-700 transition"
         >
           <Settings className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Settings</span>
+          <span className="hidden sm:inline">{t(lang, 'Settings', 'Innstillinger')}</span>
         </button>
       </div>
     </header>
