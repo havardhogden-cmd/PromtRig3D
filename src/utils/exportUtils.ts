@@ -39,9 +39,17 @@ function cloneObjectWithLiveRefs(obj: THREE.Object3D): {
     { originalMaterials?: THREE.Material[]; pbrTextures?: Record<string, THREE.Texture | null | undefined> }
   >()
 
+  const detachedHelpers: Array<{ parent: THREE.Object3D; child: THREE.Object3D; index: number }> = []
   let hasSkinned = false
   let refCounter = 1
   obj.traverse((child) => {
+    if (child !== obj && (child instanceof THREE.SkeletonHelper || child.userData?.isViewportHelper === true)) {
+      if (child.parent) {
+        const index = child.parent.children.indexOf(child)
+        detachedHelpers.push({ parent: child.parent, child, index })
+      }
+      return
+    }
     if ((child as THREE.SkinnedMesh).isSkinnedMesh) hasSkinned = true
     const ud = child.userData as Record<string, unknown>
     const hasOrig = 'originalMaterials' in ud
@@ -68,10 +76,22 @@ function cloneObjectWithLiveRefs(obj: THREE.Object3D): {
     }
   })
 
+  // Detach SkeletonHelper / viewport helpers BEFORE cloning: SkeletonHelper cannot be cloned
+  // by Object3D.clone() / SkeletonUtils.clone() and causes "reading 'isBone' of undefined".
+  for (const h of detachedHelpers) {
+    h.parent.remove(h.child)
+  }
+
   let cloned: THREE.Object3D
   try {
     cloned = hasSkinned ? SkeletonUtils.clone(obj) : obj.clone(true)
   } finally {
+    for (let i = detachedHelpers.length - 1; i >= 0; i--) {
+      const h = detachedHelpers[i]
+      const insertAt = Math.max(0, Math.min(h.index, h.parent.children.length))
+      h.parent.children.splice(insertAt, 0, h.child)
+      h.child.parent = h.parent
+    }
     for (const s of savedOnSource) {
       const ud = s.target.userData as Record<string, unknown>
       if (s.hasOrig) ud.originalMaterials = s.orig

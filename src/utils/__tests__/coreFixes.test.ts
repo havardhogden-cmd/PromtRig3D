@@ -336,4 +336,95 @@ describe('core audit fixes', () => {
       geom.dispose()
     }
   })
+
+  it('exportSceneToArrayBuffer exports rigged SkinnedMesh without SkeletonHelper isBone crash', async () => {
+    const group = new THREE.Group()
+    const rootBone = new THREE.Bone()
+    rootBone.name = 'Hips'
+    const childBone = new THREE.Bone()
+    childBone.name = 'Spine'
+    childBone.position.y = 0.5
+    rootBone.add(childBone)
+
+    const geom = new THREE.BoxGeometry(0.4, 1, 0.4)
+    const pos = geom.attributes.position
+    const skinIndices: number[] = []
+    const skinWeights: number[] = []
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i)
+      skinIndices.push(y > 0 ? 1 : 0, 0, 0, 0)
+      skinWeights.push(1, 0, 0, 0)
+    }
+    geom.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4))
+    geom.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4))
+
+    const mat = new THREE.MeshStandardMaterial({ color: '#cccccc' })
+    const skinned = new THREE.SkinnedMesh(geom, mat)
+    const skeleton = new THREE.Skeleton([rootBone, childBone])
+    skinned.add(rootBone)
+    skinned.bind(skeleton)
+    group.add(skinned)
+
+    const helper = new THREE.SkeletonHelper(group)
+    group.add(helper)
+
+    registerSceneObject('rig_exp_test', group)
+    const nodes: Record<string, SceneNodeData> = {
+      rig_exp_test: {
+        id: 'rig_exp_test',
+        name: 'RiggedExportTest',
+        kind: 'mesh',
+        parentId: null,
+        visible: true,
+        locked: false,
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1]
+      }
+    }
+
+    const prevFileReader = globalThis.FileReader
+    if (typeof globalThis.FileReader === 'undefined') {
+      class NodeFileReader {
+        result: ArrayBuffer | string | null = null
+        onloadend: (() => void) | null = null
+        onload: (() => void) | null = null
+        onerror: ((err: unknown) => void) | null = null
+        readAsArrayBuffer(blob: Blob) {
+          blob
+            .arrayBuffer()
+            .then((ab) => {
+              this.result = ab
+              this.onload?.()
+              this.onloadend?.()
+            })
+            .catch((err) => {
+              this.onerror?.(err)
+              this.onloadend?.()
+            })
+        }
+      }
+      ;(globalThis as unknown as { FileReader: typeof NodeFileReader }).FileReader = NodeFileReader
+    }
+
+    try {
+      const glb = await exportSceneToArrayBuffer(nodes, ['rig_exp_test'], [], {
+        format: 'glb',
+        selectedOnly: false,
+        pivotBottomCenter: true
+      })
+      expect(glb.byteLength).toBeGreaterThan(100)
+      expect(group.children).toContain(helper)
+    } finally {
+      if (prevFileReader === undefined) {
+        delete (globalThis as { FileReader?: unknown }).FileReader
+      } else {
+        globalThis.FileReader = prevFileReader
+      }
+      registerSceneObject('rig_exp_test', null)
+      helper.dispose()
+      geom.dispose()
+      mat.dispose()
+    }
+  })
 })
