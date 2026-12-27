@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { TopToolbar } from './components/Toolbar/TopToolbar'
 import { PipelineBar } from './components/Toolbar/PipelineBar'
@@ -11,6 +11,7 @@ import { StatusBar } from './components/StatusBar/StatusBar'
 import { SettingsModal } from './components/Modals/SettingsModal'
 import { ExportModal } from './components/Modals/ExportModal'
 import { ProjectHub } from './components/Home/ProjectHub'
+import { SplashPhase, StartupSplash } from './components/Home/StartupSplash'
 import { useEditorStore } from './store/useEditorStore'
 import { buildSceneSummary } from './utils/sceneRegistry'
 import { arrayBufferToBase64, exportSceneToArrayBuffer } from './utils/exportUtils'
@@ -30,24 +31,71 @@ export const App: React.FC = () => {
   const pipelineStage = useEditorStore((s) => s.pipelineStage)
   const saveCurrentProject = useEditorStore((s) => s.saveCurrentProject)
   const triggerCameraCommand = useEditorStore((s) => s.triggerCameraCommand)
+  const lang = useEditorStore((s) => s.settings.language)
 
-  // Auto-check engines and silently auto-start managed ComfyUI if installed
+  const [splashVisible, setSplashVisible] = useState(true)
+  const [splashPhase, setSplashPhase] = useState<SplashPhase>('checking')
+  const [splashDetail, setSplashDetail] = useState<string | undefined>(undefined)
+  const didAutoStartRef = useRef(false)
+  const mountedRef = useRef(true)
+
   useEffect(() => {
-    void refreshAvailableModelsAndEngines()
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  // Auto-check engines and silently auto-start managed ComfyUI with startup splash screen
+  useEffect(() => {
+    if (didAutoStartRef.current) return
+    didAutoStartRef.current = true
     const api = window.promptrig3d
-    if (!api?.getLocal3DEngineStatus || !api?.startLocal3DEngine) return
+    const finishReady = (delayMs = 450) => {
+      if (!mountedRef.current) return
+      setSplashPhase('ready')
+      setSplashDetail(undefined)
+      setTimeout(() => {
+        if (mountedRef.current) setSplashVisible(false)
+      }, delayMs)
+    }
+
+    if (!api?.getLocal3DEngineStatus || !api?.startLocal3DEngine) {
+      void refreshAvailableModelsAndEngines().finally(() => finishReady(250))
+      return
+    }
+
     const comfyuiUrl = useEditorStore.getState().settings.comfyuiUrl
-    void api
-      .getLocal3DEngineStatus(comfyuiUrl)
-      .then(async (status) => {
+    void (async () => {
+      try {
+        setSplashPhase('checking')
+        const status = await api.getLocal3DEngineStatus(comfyuiUrl)
+        if (!mountedRef.current) return
         if (status.installed && !status.running) {
-          await api.startLocal3DEngine({ comfyuiUrl })
-          void refreshAvailableModelsAndEngines()
+          setSplashPhase('starting')
+          setSplashDetail(
+            lang === 'no'
+              ? 'Dette tar vanligvis 10–30 sekunder første gang…'
+              : 'This usually takes 10–30 seconds on first launch…'
+          )
+          const startRes = await api.startLocal3DEngine({ comfyuiUrl })
+          if (!mountedRef.current) return
+          if (!startRes.success) {
+            setSplashPhase('error')
+            setSplashDetail(startRes.error || undefined)
+            return
+          }
         }
-      })
-      .catch(() => {
-        // Silent — user can start/inspect in Settings if needed
-      })
+        setSplashPhase('loading_models')
+        setSplashDetail(undefined)
+        await refreshAvailableModelsAndEngines()
+        finishReady(450)
+      } catch (err) {
+        if (!mountedRef.current) return
+        setSplashPhase('error')
+        setSplashDetail(err instanceof Error ? err.message : undefined)
+      }
+    })()
   }, [])
 
   // Global Blender-style keyboard shortcuts
@@ -260,6 +308,13 @@ export const App: React.FC = () => {
       <>
         <ProjectHub />
         <SettingsModal />
+        <StartupSplash
+          visible={splashVisible}
+          phase={splashPhase}
+          detail={splashDetail}
+          lang={lang}
+          onSkip={() => setSplashVisible(false)}
+        />
         {toastBanner}
       </>
     )
@@ -288,6 +343,13 @@ export const App: React.FC = () => {
       <StatusBar />
       <SettingsModal />
       <ExportModal />
+      <StartupSplash
+        visible={splashVisible}
+        phase={splashPhase}
+        detail={splashDetail}
+        lang={lang}
+        onSkip={() => setSplashVisible(false)}
+      />
       {toastBanner}
     </div>
   )

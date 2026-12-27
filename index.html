@@ -8,16 +8,22 @@
   <body class="bg-slate-950 text-slate-100 antialiased overflow-hidden select-none">
     <div id="root">
       <div
-        style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#0b0f17;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;"
+        style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:#020617;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;"
       >
-        <div
-          style="width:38px;height:38px;border:3px solid rgba(56,189,248,0.2);border-top-color:#38bdf8;border-radius:9999px;animation:prig-spin 0.8s linear infinite;"
-        ></div>
-        <div style="font-size:15px;font-weight:600;letter-spacing:0.02em;">PromptRig3D</div>
+        <img
+          src="./logo.png"
+          alt="PromptRig3D"
+          style="width:88px;height:88px;border-radius:18px;border:1px solid rgba(51,65,85,0.8);box-shadow:0 20px 45px rgba(14,165,233,0.18);object-fit:cover;"
+        />
+        <div style="font-size:20px;font-weight:700;letter-spacing:-0.01em;">PromptRig3D</div>
+        <div style="width:220px;height:4px;border-radius:9999px;background:#1e293b;overflow:hidden;">
+          <div style="width:30%;height:100%;border-radius:9999px;background:linear-gradient(90deg,#0ea5e9,#818cf8);animation:prig-load 1.2s ease-in-out infinite;"></div>
+        </div>
         <div style="font-size:12px;color:#94a3b8;">Laster 3D-studio… / Loading 3D Studio…</div>
         <style>
-          @keyframes prig-spin {
-            to { transform: rotate(360deg); }
+          @keyframes prig-load {
+            0% { transform: translateX(-100%); }
+            100% { transform: translateX(350%); }
           }
         </style>
       </div>
