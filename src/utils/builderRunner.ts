@@ -42,7 +42,7 @@ export function extractMaterialProps(mat: THREE.Material | THREE.Material[] | un
     return {
       color: `#${m.color.getHexString()}`,
       roughness: m.roughness,
-      metalness: Math.min(0.65, Math.max(0, m.metalness)),
+      metalness: Math.min(1, Math.max(0, m.metalness)),
       emissive: `#${m.emissive.getHexString()}`,
       emissiveIntensity: m.emissiveIntensity,
       flatShading: m.flatShading,
@@ -73,7 +73,7 @@ export function createPrimitiveGeometry(type: PrimitiveType): THREE.BufferGeomet
   }
 }
 
-function sanitizeBuilderCode(rawCode: string): string {
+export function sanitizeBuilderCode(rawCode: string): string {
   let code = rawCode.trim()
 
   // Strip accidental markdown fences inside builderCode
@@ -103,13 +103,25 @@ function sanitizeBuilderCode(rawCode: string): string {
   code = code.replace(/params\.([a-zA-Z0-9_]+)\s*\.\s*value\b/g, 'params.$1')
 
   // Strip common TypeScript annotations that cause `Unexpected token ':'` in new Function()
+  // Only strip parameter annotations inside actual function / arrow parameter lists
+  // (never inside object literals like `{ side: THREE.DoubleSide }`).
+  const stripParamTypes = (paramList: string) =>
+    paramList.replace(
+      /([a-zA-Z_$][\w$]*)\s*\??\s*:\s*(?:THREE\.[A-Za-z0-9_.<>[\]]+|number|string|boolean|any|unknown)(?=\s*[,)=]|$)/g,
+      '$1'
+    )
+
   code = code.replace(
     /\b((?:const|let|var)\s+[a-zA-Z_$][\w$]*)\s*:\s*(?:THREE\.[A-Za-z0-9_.<>[\]| ]+|number|string|boolean|any|unknown|void|Array<[^>]+>|(?:\[[^\]]+\](?:\[\])*))(?=\s*=)/g,
     '$1'
   )
   code = code.replace(
-    /([a-zA-Z_$][\w$]*)\s*:\s*(?:THREE\.[A-Za-z0-9_.<>[\]]+|number|string|boolean|any|unknown)(?=\s*[,)])/g,
-    '$1'
+    /(\bfunction\s*[a-zA-Z0-9_$]*\s*\()([^)]*)(\))/g,
+    (_m, open: string, params: string, close: string) => `${open}${stripParamTypes(params)}${close}`
+  )
+  code = code.replace(
+    /(\()([^()]*?\b:\s*(?:THREE\.[A-Za-z0-9_.<>[\]]+|number|string|boolean|any|unknown)[^()]*?)(\)\s*(?::\s*[^{]+?)?=>)/g,
+    (_m, open: string, params: string, close: string) => `${open}${stripParamTypes(params)}${close}`
   )
   code = code.replace(
     /\)\s*:\s*(?:THREE\.[A-Za-z0-9_.<>[\]]+|void|number|string|boolean|any)\s*\{/g,
@@ -154,155 +166,165 @@ export function executeBuilderCode(
       }
     }
 
-    // Ensure every mesh has a valid MeshStandardMaterial with sensible defaults
-    result.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        if (!obj.material) {
-          obj.material = new THREE.MeshStandardMaterial({
-            color: '#64748b',
-            roughness: 0.65,
-            metalness: 0.1
-          })
-        } else if (
-          obj.material instanceof THREE.MeshBasicMaterial &&
-          obj.material.color.getHexString() === 'ffffff'
-        ) {
-          obj.material = new THREE.MeshStandardMaterial({
-            color: '#64748b',
-            roughness: 0.65,
-            metalness: 0.1
-          })
+    try {
+      // Ensure every mesh has a valid MeshStandardMaterial with sensible defaults
+      result.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          if (!obj.material) {
+            obj.material = new THREE.MeshStandardMaterial({
+              color: '#64748b',
+              roughness: 0.65,
+              metalness: 0.1
+            })
+          } else if (
+            obj.material instanceof THREE.MeshBasicMaterial &&
+            obj.material.color.getHexString() === 'ffffff'
+          ) {
+            obj.material = new THREE.MeshStandardMaterial({
+              color: '#64748b',
+              roughness: 0.65,
+              metalness: 0.1
+            })
+          }
         }
-      }
-    })
+      })
 
-    result.updateMatrixWorld(true)
+      result.updateMatrixWorld(true)
 
-    // Auto-ground bottom at y = 0 and optionally center X/Z at 0
-    if (groundY || centerXZ) {
-      const box = new THREE.Box3().setFromObject(result)
-      if (!box.isEmpty()) {
-        const offsetX = centerXZ ? -(box.min.x + box.max.x) / 2 : 0
-        const offsetY = groundY ? -box.min.y : 0
-        const offsetZ = centerXZ ? -(box.min.z + box.max.z) / 2 : 0
-
-        if (result.children.length > 0) {
-          for (const child of result.children) {
-            child.position.x += offsetX
-            child.position.y += offsetY
-            child.position.z += offsetZ
-          }
-          if (centerXZ) {
-            result.position.set(0, 0, 0)
-          }
-        } else {
+      // Auto-ground bottom at y = 0 and optionally center X/Z at 0 in world space
+      if (groundY || centerXZ) {
+        const box = new THREE.Box3().setFromObject(result)
+        if (!box.isEmpty()) {
+          const offsetX = centerXZ ? -(box.min.x + box.max.x) / 2 : 0
+          const offsetY = groundY ? -box.min.y : 0
+          const offsetZ = centerXZ ? -(box.min.z + box.max.z) / 2 : 0
           result.position.x += offsetX
           result.position.y += offsetY
           result.position.z += offsetZ
+          result.updateMatrixWorld(true)
         }
-        result.updateMatrixWorld(true)
       }
-    }
 
-    const rootId = generateNodeId('grp')
-    const rootName = rootNameOverride || result.name || 'AI_Model'
+      const rootId = generateNodeId('grp')
+      const rootName = rootNameOverride || result.name || 'AI_Model'
 
-    const rootNode: SceneNodeData = {
-      id: rootId,
-      name: rootName,
-      kind: 'group',
-      parentId,
-      visible: result.visible,
-      locked: false,
-      position: [result.position.x, result.position.y, result.position.z],
-      rotation: [result.rotation.x, result.rotation.y, result.rotation.z],
-      scale: [result.scale.x, result.scale.y, result.scale.z],
-      builderCode,
-      parameters: parameters ? structuredClone(parameters) : undefined
-    }
+      const rootNode: SceneNodeData = {
+        id: rootId,
+        name: rootName,
+        kind: 'group',
+        parentId,
+        visible: result.visible,
+        locked: false,
+        position: [result.position.x, result.position.y, result.position.z],
+        rotation: [result.rotation.x, result.rotation.y, result.rotation.z],
+        scale: [result.scale.x, result.scale.y, result.scale.z],
+        builderCode,
+        parameters: parameters ? structuredClone(parameters) : undefined
+      }
 
-    const childNodes: SceneNodeData[] = []
-    let meshIndex = 0
+      const childNodes: SceneNodeData[] = []
+      let meshIndex = 0
 
-    // Collect meshes relative to root
-    const rootInv = new THREE.Matrix4().copy(result.matrixWorld).invert()
+      // Collect meshes relative to root
+      const rootInv = new THREE.Matrix4().copy(result.matrixWorld).invert()
 
-    result.traverse((obj) => {
-      if (obj === result) return
-      if (obj instanceof THREE.Mesh) {
-        meshIndex += 1
-        obj.castShadow = true
-        obj.receiveShadow = true
+      result.traverse((obj) => {
+        if (obj === result) return
+        if (obj instanceof THREE.Mesh) {
+          meshIndex += 1
+          obj.castShadow = true
+          obj.receiveShadow = true
 
-        const localMatrix = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld)
-        const pos = new THREE.Vector3()
-        const quat = new THREE.Quaternion()
-        const scl = new THREE.Vector3()
-        localMatrix.decompose(pos, quat, scl)
-        const euler = new THREE.Euler().setFromQuaternion(quat)
+          const localMatrix = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld)
+          const pos = new THREE.Vector3()
+          const quat = new THREE.Quaternion()
+          const scl = new THREE.Vector3()
+          localMatrix.decompose(pos, quat, scl)
+          const euler = new THREE.Euler().setFromQuaternion(quat)
 
-        const rawGeom = obj.geometry instanceof THREE.BufferGeometry ? obj.geometry : new THREE.BoxGeometry(1, 1, 1)
-        const geom = toPlainBufferGeometry(rawGeom)
-        const serializedGeometry = geom.toJSON() as unknown as Record<string, unknown>
+          const rawGeom = obj.geometry instanceof THREE.BufferGeometry ? obj.geometry : new THREE.BoxGeometry(1, 1, 1)
+          const geom = toPlainBufferGeometry(rawGeom)
+          const serializedGeometry = geom.toJSON() as unknown as Record<string, unknown>
 
+          childNodes.push({
+            id: generateNodeId('mesh'),
+            name: obj.name || `${rootName}_Part_${meshIndex}`,
+            kind: 'mesh',
+            parentId: rootId,
+            visible: obj.visible,
+            locked: false,
+            position: [
+              Number(pos.x.toFixed(4)),
+              Number(pos.y.toFixed(4)),
+              Number(pos.z.toFixed(4))
+            ],
+            rotation: [
+              Number(euler.x.toFixed(4)),
+              Number(euler.y.toFixed(4)),
+              Number(euler.z.toFixed(4))
+            ],
+            scale: [
+              Number(scl.x.toFixed(4)),
+              Number(scl.y.toFixed(4)),
+              Number(scl.z.toFixed(4))
+            ],
+            material: extractMaterialProps(obj.material),
+            serializedGeometry
+          })
+        }
+      })
+
+      if (childNodes.length === 0 && !(result instanceof THREE.Mesh)) {
+        return {
+          success: false,
+          error: 'The model contained no THREE.Mesh parts.'
+        }
+      }
+
+      // If result itself was a single Mesh
+      if (result instanceof THREE.Mesh) {
+        const plain = toPlainBufferGeometry(result.geometry)
+        const serializedGeometry = plain.toJSON() as unknown as Record<string, unknown>
         childNodes.push({
           id: generateNodeId('mesh'),
-          name: obj.name || `${rootName}_Part_${meshIndex}`,
+          name: result.name || `${rootName}_Mesh`,
           kind: 'mesh',
           parentId: rootId,
-          visible: obj.visible,
+          visible: true,
           locked: false,
-          position: [
-            Number(pos.x.toFixed(4)),
-            Number(pos.y.toFixed(4)),
-            Number(pos.z.toFixed(4))
-          ],
-          rotation: [
-            Number(euler.x.toFixed(4)),
-            Number(euler.y.toFixed(4)),
-            Number(euler.z.toFixed(4))
-          ],
-          scale: [
-            Number(scl.x.toFixed(4)),
-            Number(scl.y.toFixed(4)),
-            Number(scl.z.toFixed(4))
-          ],
-          material: extractMaterialProps(obj.material),
+          position: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          material: extractMaterialProps(result.material),
           serializedGeometry
         })
       }
-    })
 
-    if (childNodes.length === 0 && !(result instanceof THREE.Mesh)) {
       return {
-        success: false,
-        error: 'The model contained no THREE.Mesh parts.'
+        success: true,
+        rootNode,
+        childNodes
       }
-    }
-
-    // If result itself was a single Mesh
-    if (result instanceof THREE.Mesh) {
-      const plain = toPlainBufferGeometry(result.geometry)
-      const serializedGeometry = plain.toJSON() as unknown as Record<string, unknown>
-      childNodes.push({
-        id: generateNodeId('mesh'),
-        name: result.name || `${rootName}_Mesh`,
-        kind: 'mesh',
-        parentId: rootId,
-        visible: true,
-        locked: false,
-        position: [0, 0, 0],
-        rotation: [0, 0, 0],
-        scale: [1, 1, 1],
-        material: extractMaterialProps(result.material),
-        serializedGeometry
+    } finally {
+      const disposedGeoms = new Set<THREE.BufferGeometry>()
+      const disposedMats = new Set<THREE.Material>()
+      const disposedTexs = new Set<THREE.Texture>()
+      result.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return
+        if (obj.geometry) disposedGeoms.add(obj.geometry)
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+        for (const m of mats) {
+          if (!m) continue
+          disposedMats.add(m)
+          const rec = m as unknown as Record<string, unknown>
+          for (const k of ['map', 'roughnessMap', 'metalnessMap', 'normalMap', 'aoMap', 'emissiveMap']) {
+            if (rec[k] instanceof THREE.Texture) disposedTexs.add(rec[k] as THREE.Texture)
+          }
+        }
       })
-    }
-
-    return {
-      success: true,
-      rootNode,
-      childNodes
+      for (const t of disposedTexs) t.dispose()
+      for (const m of disposedMats) m.dispose()
+      for (const g of disposedGeoms) g.dispose()
     }
   } catch (err) {
     return {

@@ -21,6 +21,9 @@ export const ProjectHub: React.FC = () => {
   const createNewProject = useEditorStore((s) => s.createNewProject)
   const openProjectById = useEditorStore((s) => s.openProjectById)
   const openProjectObject = useEditorStore((s) => s.openProjectObject)
+  const importGlbBufferToScene = useEditorStore((s) => s.importGlbBufferToScene)
+  const saveCurrentProject = useEditorStore((s) => s.saveCurrentProject)
+  const showToast = useEditorStore((s) => s.showToast)
   const deleteProjectFromHub = useEditorStore((s) => s.deleteProjectFromHub)
   const renameProjectInHub = useEditorStore((s) => s.renameProjectInHub)
   const setSettingsModalOpen = useEditorStore((s) => s.setSettingsModalOpen)
@@ -43,7 +46,13 @@ export const ProjectHub: React.FC = () => {
       if (typeof reader.result === 'string') {
         const api = window.promptrig3d
         if (!api?.chooseProjectFolder) {
-          setHubError('Run inside the desktop app to choose a project folder.')
+          setHubError(
+            t(
+              lang,
+              'Run inside the desktop app to choose a project folder.',
+              'Kjør i skrivebordsappen for å velge en prosjektmappe.'
+            )
+          )
           return
         }
         const chosen = await api.chooseProjectFolder(projectName || 'New_3D_Project')
@@ -73,13 +82,14 @@ export const ProjectHub: React.FC = () => {
 
   const handleOpenProjectFile = async () => {
     setHubError(null)
-    if (window.promptrig3d) {
-      const res = await window.promptrig3d.openProject()
+    const api = window.promptrig3d
+    if (api) {
+      const res = await api.openProject()
       if (res.canceled) return
       if (res.content) {
         const parsed = parseProjectFileJson(res.content)
         if (!parsed.project) {
-          setHubError(parsed.error || 'Invalid project file.')
+          setHubError(parsed.error || t(lang, 'Invalid project file.', 'Ugyldig prosjektfil.'))
           return
         }
         if (res.filePath) {
@@ -89,6 +99,48 @@ export const ProjectHub: React.FC = () => {
         openProjectObject(parsed.project)
         return
       }
+      if (res.base64Data && res.filePath) {
+        try {
+          const fileName = res.filePath.split(/[\\/]/).pop() ?? 'model.glb'
+          const baseName = fileName.replace(/\.[^/.]+$/, '') || 'Imported_Model'
+          const chosen = await api.chooseProjectFolder(baseName)
+          if (chosen.canceled || !chosen.folderPath) return
+          const binStr = atob(res.base64Data)
+          const bytes = new Uint8Array(binStr.length)
+          for (let i = 0; i < binStr.length; i++) {
+            bytes[i] = binStr.charCodeAt(i)
+          }
+          const safeName = fileName.replace(/[^a-zA-Z0-9._-]+/g, '_')
+          let sourceModelFile: string | undefined
+          if (api.saveProjectAsset) {
+            const saveRes = await api.saveProjectAsset(
+              chosen.folderPath,
+              'models',
+              safeName,
+              bytes.buffer as ArrayBuffer
+            )
+            if (saveRes.success) sourceModelFile = `models/${safeName}`
+          }
+          createNewProject({
+            name: baseName,
+            projectFolder: chosen.folderPath,
+            startStage: 'mesh_3d'
+          })
+          const imported = await importGlbBufferToScene(bytes.buffer as ArrayBuffer, safeName, {
+            replaceScene: true,
+            sourceModelFile
+          })
+          if (!imported.success) {
+            showToast(imported.error || t(lang, 'Could not import 3D model.', 'Kunne ikke importere 3D-modell.'), 'error')
+          } else {
+            saveCurrentProject()
+          }
+        } catch (err) {
+          setHubError(err instanceof Error ? err.message : String(err))
+        }
+        return
+      }
+      return
     }
     fileInputRef.current?.click()
   }
@@ -97,11 +149,6 @@ export const ProjectHub: React.FC = () => {
     {
       label: 'ComfyUI',
       ok: localEngineHealth.comfyui === 'online',
-      tab: 'local3d' as const
-    },
-    {
-      label: 'Effigy',
-      ok: localEngineHealth.effigy === 'online',
       tab: 'local3d' as const
     }
   ]
@@ -130,7 +177,7 @@ export const ProjectHub: React.FC = () => {
           const text = await f.text()
           const parsed = parseProjectFileJson(text)
           if (!parsed.project) {
-            setHubError(parsed.error || 'Invalid project file.')
+            setHubError(parsed.error || t(lang, 'Invalid project file.', 'Ugyldig prosjektfil.'))
           } else {
             openProjectObject(parsed.project)
           }
@@ -157,7 +204,7 @@ export const ProjectHub: React.FC = () => {
                 key={b.label}
                 type="button"
                 onClick={() => openSettingsForProvider(b.tab)}
-                title={`Configure ${b.label}`}
+                title={t(lang, `Configure ${b.label}`, `Konfigurer ${b.label}`)}
                 className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-slate-800 text-[10px] text-slate-300 transition"
               >
                 <span
@@ -227,7 +274,13 @@ export const ProjectHub: React.FC = () => {
                 onClick={async () => {
                   const api = window.promptrig3d
                   if (!api?.chooseProjectFolder) {
-                    setHubError('Run inside the desktop app to choose a project folder.')
+                    setHubError(
+                      t(
+                        lang,
+                        'Run inside the desktop app to choose a project folder.',
+                        'Kjør i skrivebordsappen for å velge en prosjektmappe.'
+                      )
+                    )
                     return
                   }
                   const chosen = await api.chooseProjectFolder(projectName || 'New_3D_Project')
@@ -261,7 +314,13 @@ export const ProjectHub: React.FC = () => {
                 onClick={async () => {
                   const api = window.promptrig3d
                   if (!api?.chooseProjectFolder) {
-                    setHubError('Run inside the desktop app to choose a project folder.')
+                    setHubError(
+                      t(
+                        lang,
+                        'Run inside the desktop app to choose a project folder.',
+                        'Kjør i skrivebordsappen for å velge en prosjektmappe.'
+                      )
+                    )
                     return
                   }
                   const chosen = await api.chooseProjectFolder(projectName || 'New_3D_Project')
@@ -284,8 +343,8 @@ export const ProjectHub: React.FC = () => {
                 <div className="text-[11px] text-slate-400">
                   {t(
                     lang,
-                    'Choose a project folder on disk and open Step 2 (TRELLIS.2 PBR).',
-                    'Velg prosjektmappe på disk og åpne Steg 2 (TRELLIS.2 PBR).'
+                    'Choose a project folder on disk and open Step 2 (Pixal3D / TRELLIS.2 PBR).',
+                    'Velg prosjektmappe på disk og åpne Steg 2 (Pixal3D / TRELLIS.2 PBR).'
                   )}
                 </div>
               </button>

@@ -1,23 +1,26 @@
 import * as THREE from 'three'
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { create } from 'zustand'
 import {
   ActiveLocalGpuJob,
   AIParametersMap,
   AIProviderType,
   AISettings,
+  AppToast,
+  CameraPresetCommand,
   ChatMessage,
-  ChatSession,
   CSGOperation,
   EngineConnectionState,
+  GameAssetGoal,
   LocalComfyJobType,
   MaterialProps,
-  Mesh3DTrack,
   ModelOption,
   PipelineStage,
   PrimitiveType,
   SceneNodeData,
   SettingsTabType,
-  TransformMode
+  TransformMode,
+  ViewportShadingMode
 } from '../types/scene'
 import {
   createDefaultMaterial,
@@ -26,20 +29,30 @@ import {
   PRIMITIVE_LABELS
 } from '../utils/defaultModel'
 import { executeBuilderCode, generateNodeId } from '../utils/builderRunner'
-import { parseGlbArrayBufferToSceneNodes } from '../utils/glbImporter'
+import {
+  getRiggedScene,
+  parseGlbArrayBufferToSceneNodes,
+  pruneExternalGeometries,
+  pruneRiggedScenes,
+  registerRiggedScene
+} from '../utils/glbImporter'
 import { performCSGOperation } from '../utils/csgUtils'
-import { compressChatMessages } from '../utils/aiClient'
 import { CONCEPT_2D_MODELS, Concept2DModelOption } from '../utils/imageConceptClient'
-import { getRegisteredObject } from '../utils/sceneRegistry'
+import { computeObjectBoundingBox, getRegisteredObject } from '../utils/sceneRegistry'
+import { findPbrDonorForModel } from '../utils/modelLineage'
 import {
   captureProjectThumbnail,
+  compressThumbnailDataUrl,
   deleteRecentProject,
+  getConceptImageKey,
   loadRecentProjects,
   parseProjectFileJson,
   PromptRigProject,
   renameRecentProject,
   stageToStepNumber,
   stepNumberToStage,
+  stripHeavyNodeTextures,
+  updateRecentProjectThumbnail,
   upsertRecentProject
 } from '../utils/projectManager'
 
@@ -51,24 +64,31 @@ interface SceneSnapshot {
 
 const SETTINGS_STORAGE_KEY = 'promptrig3d_settings_v2'
 const LEGACY_SETTINGS_KEY = 'forge3d_studio_settings_v1'
-const CHAT_SESSIONS_STORAGE_KEY = 'promptrig3d_chat_sessions_v1'
+let toastCounter = 0
 
-function loadSavedChatSessions(): ChatSession[] {
-  try {
-    const raw = localStorage.getItem(CHAT_SESSIONS_STORAGE_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.slice(0, 5) : []
-  } catch {
-    return []
+function revokeProjectBlobUrls(
+  state: {
+    importedGlbUrl: string | null
+    phase2Assets: { meshGlbUrl?: string; riggedGlbUrl?: string }
+  },
+  keepUrls: Set<string> = new Set()
+): void {
+  const candidates = new Set<string>()
+  for (const url of [
+    state.importedGlbUrl,
+    state.phase2Assets.meshGlbUrl,
+    state.phase2Assets.riggedGlbUrl
+  ]) {
+    if (url && url.startsWith('blob:') && !keepUrls.has(url)) {
+      candidates.add(url)
+    }
   }
-}
-
-function saveChatSessions(sessions: ChatSession[]): void {
-  try {
-    localStorage.setItem(CHAT_SESSIONS_STORAGE_KEY, JSON.stringify(sessions.slice(0, 5)))
-  } catch {
-    // Ignore storage errors
+  for (const url of candidates) {
+    try {
+      URL.revokeObjectURL(url)
+    } catch {
+      // Ignore revoke errors
+    }
   }
 }
 
@@ -78,11 +98,9 @@ const DEFAULT_SETTINGS: AISettings = {
   stylePreset: 'stylized',
   meshDensity: 'balanced',
   comfyuiUrl: 'http://127.0.0.1:8188',
-  effigyUrl: 'http://127.0.0.1:8000',
-  preferredLocal3DEngine: 'auto',
   hi3dResolution: '1024',
-  hi3dWeightDtype: 'fp8',
-  mcpEnabled: true,
+  orbitNavigation: 'standard',
+  mcpEnabled: false,
   mcpPort: 3845
 }
 
@@ -97,15 +115,15 @@ function loadSavedSettings(): AISettings {
       ...DEFAULT_SETTINGS,
       language: parsed.language === 'no' ? 'no' : 'en',
       comfyuiUrl: parsed.comfyuiUrl ?? DEFAULT_SETTINGS.comfyuiUrl,
-      effigyUrl: parsed.effigyUrl ?? DEFAULT_SETTINGS.effigyUrl,
-      preferredLocal3DEngine:
-        parsed.preferredLocal3DEngine ?? DEFAULT_SETTINGS.preferredLocal3DEngine,
       stylePreset: parsed.stylePreset ?? DEFAULT_SETTINGS.stylePreset,
       meshDensity: parsed.meshDensity ?? DEFAULT_SETTINGS.meshDensity,
       hi3dResolution: parsed.hi3dResolution ?? DEFAULT_SETTINGS.hi3dResolution,
-      hi3dWeightDtype: parsed.hi3dWeightDtype ?? DEFAULT_SETTINGS.hi3dWeightDtype,
-      mcpEnabled: parsed.mcpEnabled ?? DEFAULT_SETTINGS.mcpEnabled,
-      mcpPort: parsed.mcpPort ?? DEFAULT_SETTINGS.mcpPort,
+      orbitNavigation: parsed.orbitNavigation === 'blender' ? 'blender' : 'standard',
+      mcpEnabled: parsed.mcpEnabled === true,
+      mcpPort:
+        typeof parsed.mcpPort === 'number' && Number.isFinite(parsed.mcpPort)
+          ? parsed.mcpPort
+          : DEFAULT_SETTINGS.mcpPort,
       provider: 'local3d'
     }
   } catch {
@@ -140,8 +158,19 @@ function cloneSnapshot(state: {
   rootIds: string[]
   selectedIds: string[]
 }): SceneSnapshot {
+  const nodes: Record<string, SceneNodeData> = {}
+  for (const [id, n] of Object.entries(state.nodes)) {
+    nodes[id] = {
+      ...n,
+      position: [...n.position] as [number, number, number],
+      rotation: [...n.rotation] as [number, number, number],
+      scale: [...n.scale] as [number, number, number],
+      ...(n.material ? { material: { ...n.material } } : {}),
+      ...(n.parameters ? { parameters: structuredClone(n.parameters) } : {})
+    }
+  }
   return {
-    nodes: structuredClone(state.nodes),
+    nodes,
     rootIds: [...state.rootIds],
     selectedIds: [...state.selectedIds]
   }
@@ -158,6 +187,44 @@ function collectDescendants(nodes: Record<string, SceneNodeData>, parentId: stri
   return result
 }
 
+function collectActiveExternalGeomIds(state: {
+  nodes: Record<string, SceneNodeData>
+  past: SceneSnapshot[]
+  future: SceneSnapshot[]
+}): Set<string> {
+  const keep = new Set<string>()
+  const addFromMap = (nodes: Record<string, SceneNodeData>) => {
+    for (const node of Object.values(nodes)) {
+      if (node.externalGeometryId) {
+        keep.add(node.externalGeometryId)
+      }
+    }
+  }
+  addFromMap(state.nodes)
+  for (const snap of state.past) addFromMap(snap.nodes)
+  for (const snap of state.future) addFromMap(snap.nodes)
+  return keep
+}
+
+function collectActiveRiggedSceneIds(state: {
+  nodes: Record<string, SceneNodeData>
+  past: SceneSnapshot[]
+  future: SceneSnapshot[]
+}): Set<string> {
+  const keep = new Set<string>()
+  const addFromMap = (nodes: Record<string, SceneNodeData>) => {
+    for (const node of Object.values(nodes)) {
+      if (node.riggedSceneId) {
+        keep.add(node.riggedSceneId)
+      }
+    }
+  }
+  addFromMap(state.nodes)
+  for (const snap of state.past) addFromMap(snap.nodes)
+  for (const snap of state.future) addFromMap(snap.nodes)
+  return keep
+}
+
 export interface EditorState {
   nodes: Record<string, SceneNodeData>
   rootIds: string[]
@@ -166,13 +233,21 @@ export interface EditorState {
   showGrid: boolean
   showHumanScale: boolean
   wireframe: boolean
+  shadingMode: ViewportShadingMode
+  cameraCommand: { type: CameraPresetCommand; nonce: number } | null
+  assetGoal: GameAssetGoal
+  showSkeleton: boolean
+  activeAnimationIndex: number
+  isAnimationPlaying: boolean
+  animationSpeed: number
+  animationProgress: number
+  animationSeekTime: { time: number; nonce: number } | null
   totalTriangles: number
   past: SceneSnapshot[]
   future: SceneSnapshot[]
 
   chatMessages: ChatMessage[]
-  chatSessions: ChatSession[]
-  activeSessionId: string
+  toast: AppToast | null
   isAiLoading: boolean
   settings: AISettings
   settingsModalOpen: boolean
@@ -181,16 +256,17 @@ export interface EditorState {
   exportDefaultFormat: 'glb' | 'fbx' | 'obj'
   mcpStatus: { running: boolean; port: number; host: string; error?: string }
   pipelineStage: PipelineStage
-  mesh3DTrack: Mesh3DTrack
   referenceImage: string | null
   concept2DHistory: string[]
-  localEngineHealth: { comfyui: EngineConnectionState; effigy: EngineConnectionState }
+  localEngineHealth: { comfyui: EngineConnectionState }
   importedGlbUrl: string | null
   importedGlbName: string | null
   phase2Assets: {
     activeModelFile?: string | null
     glbRefs?: string[]
     fbxRefs?: string[]
+    modelParents?: Record<string, string>
+    conceptFileMap?: Record<string, string[]>
     meshGlbUrl?: string
     riggedGlbUrl?: string
     animatedFbxUrl?: string
@@ -215,6 +291,15 @@ export interface EditorState {
   toggleGrid: () => void
   toggleHumanScale: () => void
   toggleWireframe: () => void
+  setShadingMode: (mode: ViewportShadingMode) => void
+  triggerCameraCommand: (type: CameraPresetCommand) => void
+  setAssetGoal: (goal: GameAssetGoal) => void
+  toggleSkeleton: () => void
+  setActiveAnimationIndex: (idx: number) => void
+  setIsAnimationPlaying: (playing: boolean) => void
+  setAnimationSpeed: (speed: number) => void
+  setAnimationProgress: (progress: number) => void
+  seekAnimationTime: (time: number) => void
   setTotalTriangles: (count: number) => void
 
   // Scene mutations
@@ -241,16 +326,27 @@ export interface EditorState {
   importGlbBufferToScene: (
     arrayBuffer: ArrayBuffer,
     name?: string,
-    opts?: { replaceScene?: boolean; kind?: 'mesh' | 'rigged'; sourceModelFile?: string }
+    opts?: {
+      replaceScene?: boolean
+      kind?: 'mesh' | 'rigged'
+      sourceModelFile?: string
+      parentModelFile?: string
+      pbrDonorBuffer?: ArrayBuffer
+      recordHistory?: boolean
+      expectedProjectId?: string | null
+    }
   ) => Promise<{ success: boolean; error?: string }>
   setPhase2Asset: (patch: {
     activeModelFile?: string | null
     glbRefs?: string[]
     fbxRefs?: string[]
+    modelParents?: Record<string, string>
+    conceptFileMap?: Record<string, string[]>
     meshGlbUrl?: string
     riggedGlbUrl?: string
     animatedFbxUrl?: string
   }) => void
+  removeProjectModelRefs: (deletedFilenames: string[], clearSceneIfActiveDeleted?: boolean) => void
   setActiveLocalGpuJob: (job: ActiveLocalGpuJob | null) => void
   clearActiveLocalGpuJob: () => void
   setLastLocalComfyJobType: (type: LocalComfyJobType | null) => void
@@ -275,21 +371,20 @@ export interface EditorState {
 
   // Chat & Settings
   addChatMessage: (msg: Omit<ChatMessage, 'id' | 'timestamp'>) => void
+  showToast: (message: string, type?: 'info' | 'success' | 'error') => void
+  clearToast: () => void
   setAiLoading: (loading: boolean) => void
-  clearChat: () => void
-  startNewChat: () => void
-  loadChatSession: (sessionId: string) => void
-  compressChat: () => void
   updateSettings: (patch: Partial<AISettings>) => void
   setSettingsModalOpen: (open: boolean) => void
   openSettingsForProvider: (provider: SettingsTabType) => void
   setExportModalOpen: (open: boolean, format?: 'glb' | 'fbx' | 'obj') => void
   setMcpStatus: (status: { running: boolean; port: number; host: string; error?: string }) => void
   setPipelineStage: (stage: PipelineStage) => void
-  setMesh3DTrack: (track: Mesh3DTrack) => void
   setReferenceImage: (img: string | null) => void
-  pushConcept2DImage: (imgUrl: string) => void
-  setLocalEngineHealth: (patch: Partial<{ comfyui: EngineConnectionState; effigy: EngineConnectionState }>) => void
+  pushConcept2DImage: (imgUrl: string, assetFiles?: string[]) => void
+  removeConcept2DImage: (imgUrl: string) => string[]
+  pruneOtherConcept2DImages: () => string[]
+  setLocalEngineHealth: (patch: Partial<{ comfyui: EngineConnectionState }>) => void
 
   createNewProject: (opts: {
     name?: string
@@ -302,7 +397,7 @@ export interface EditorState {
   saveCurrentProject: () => PromptRigProject | null
   renameActiveProject: (name: string) => void
   closeProjectToHub: () => void
-  deleteProjectFromHub: (id: string) => void
+  deleteProjectFromHub: (id: string) => Promise<void>
   renameProjectInHub: (id: string, name: string) => void
   setDiscoveredModels: (provider: AIProviderType, models: ModelOption[]) => void
   setDiscovered2DModels: (models: Concept2DModelOption[]) => void
@@ -319,21 +414,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   showGrid: true,
   showHumanScale: true,
   wireframe: false,
+  shadingMode: 'pbr',
+  cameraCommand: null,
+  assetGoal: 'character',
+  showSkeleton: true,
+  activeAnimationIndex: 0,
+  isAnimationPlaying: true,
+  animationSpeed: 1,
+  animationProgress: 0,
+  animationSeekTime: null,
   totalTriangles: 0,
   past: [],
   future: [],
 
-  chatMessages: [
-    {
-      id: 'welcome_msg',
-      role: 'assistant',
-      content:
-        'Welcome to **PromptRig3D**! I have loaded a parametric **SciFi_Crate** so you can test gizmos (`W`/`E`/`R`), the Outliner, materials, and `.glb` export right away. Feel free to ask me to modify the model or create something new!',
-      timestamp: Date.now()
-    }
-  ],
-  chatSessions: loadSavedChatSessions(),
-  activeSessionId: generateNodeId('session'),
+  chatMessages: [],
+  toast: null,
   isAiLoading: false,
   settings: loadSavedSettings(),
   settingsModalOpen: false,
@@ -342,10 +437,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   exportDefaultFormat: 'glb',
   mcpStatus: { running: false, port: 3845, host: '127.0.0.1' },
   pipelineStage: 'concept_2d',
-  mesh3DTrack: 'local_img23d',
   referenceImage: null,
   concept2DHistory: [],
-  localEngineHealth: { comfyui: 'unknown', effigy: 'unknown' },
+  localEngineHealth: { comfyui: 'unknown' },
   importedGlbUrl: null,
   importedGlbName: null,
   phase2Assets: {},
@@ -384,7 +478,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setTransformMode: (mode) => set({ transformMode: mode }),
   toggleGrid: () => set((s) => ({ showGrid: !s.showGrid })),
   toggleHumanScale: () => set((s) => ({ showHumanScale: !s.showHumanScale })),
-  toggleWireframe: () => set((s) => ({ wireframe: !s.wireframe })),
+  toggleWireframe: () =>
+    set((s) => {
+      const nextWire = !s.wireframe
+      return {
+        wireframe: nextWire,
+        shadingMode: nextWire ? 'wireframe' : 'pbr'
+      }
+    }),
+  setShadingMode: (mode) =>
+    set({
+      shadingMode: mode,
+      wireframe: mode === 'wireframe'
+    }),
+  triggerCameraCommand: (type) =>
+    set({
+      cameraCommand: { type, nonce: Date.now() + Math.random() }
+    }),
+  setAssetGoal: (goal) => set({ assetGoal: goal }),
+  toggleSkeleton: () => set((s) => ({ showSkeleton: !s.showSkeleton })),
+  setActiveAnimationIndex: (idx) => set({ activeAnimationIndex: idx, animationProgress: 0, animationSeekTime: null }),
+  setIsAnimationPlaying: (playing) => set({ isAnimationPlaying: playing }),
+  setAnimationSpeed: (speed) => set({ animationSpeed: speed }),
+  setAnimationProgress: (progress) => set({ animationProgress: progress }),
+  seekAnimationTime: (time) => set({ animationSeekTime: { time, nonce: Date.now() + Math.random() } }),
   setTotalTriangles: (count) => set({ totalTriangles: count }),
 
   pushHistory: () => {
@@ -393,6 +510,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       future: [],
       hasUnsavedChanges: true
     }))
+    const current = get()
+    pruneExternalGeometries(collectActiveExternalGeomIds(current))
+    pruneRiggedScenes(collectActiveRiggedSceneIds(current))
   },
 
   undo: () => {
@@ -426,12 +546,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   newScene: () => {
-    get().pushHistory()
+    const prev = get()
+    revokeProjectBlobUrls(prev)
+    prev.pushHistory()
     set({
       nodes: {},
       rootIds: [],
-      selectedIds: []
+      selectedIds: [],
+      importedGlbUrl: null,
+      importedGlbName: null,
+      animationSeekTime: null,
+      phase2Assets: prev.phase2Assets.conceptFileMap
+        ? { conceptFileMap: prev.phase2Assets.conceptFileMap }
+        : {}
     })
+    pruneExternalGeometries(collectActiveExternalGeomIds(get()))
+    pruneRiggedScenes(collectActiveRiggedSceneIds(get()))
   },
 
   addPrimitive: (type) => {
@@ -483,17 +613,44 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (recordHistory) {
       state.pushHistory()
     }
+    const nextMaterial: MaterialProps = {
+      ...node.material,
+      ...patch
+    }
+    if (node.riggedSceneId) {
+      const rigged = getRiggedScene(node.riggedSceneId)
+      if (rigged) {
+        rigged.scene.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return
+          const originals = obj.userData?.originalMaterials as THREE.Material[] | undefined
+          const targets = originals && originals.length > 0
+            ? new Set<THREE.Material>(originals.filter(Boolean))
+            : new Set<THREE.Material>((Array.isArray(obj.material) ? obj.material : [obj.material]).filter(Boolean))
+          for (const mat of targets) {
+            if (mat instanceof THREE.MeshStandardMaterial) {
+              if (patch.color !== undefined) mat.color.set(nextMaterial.color)
+              if (patch.roughness !== undefined) mat.roughness = nextMaterial.roughness
+              if (patch.metalness !== undefined) mat.metalness = nextMaterial.metalness
+              if (patch.emissive !== undefined) mat.emissive.set(nextMaterial.emissive)
+              if (patch.emissiveIntensity !== undefined) mat.emissiveIntensity = nextMaterial.emissiveIntensity
+              if (patch.flatShading !== undefined) {
+                mat.flatShading = nextMaterial.flatShading
+                mat.needsUpdate = true
+              }
+            }
+          }
+        })
+      }
+    }
     set((s) => ({
       nodes: {
         ...s.nodes,
         [id]: {
           ...s.nodes[id],
-          material: {
-            ...s.nodes[id].material!,
-            ...patch
-          }
+          material: nextMaterial
         }
-      }
+      },
+      hasUnsavedChanges: true
     }))
   },
 
@@ -604,23 +761,67 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
     }
 
+    const nextRootIds = state.rootIds.filter((rid) => !toDelete.has(rid))
+    const sceneNowEmpty = Object.keys(nextNodes).length === 0
     set({
       nodes: nextNodes,
-      rootIds: state.rootIds.filter((rid) => !toDelete.has(rid)),
-      selectedIds: []
+      rootIds: nextRootIds,
+      selectedIds: [],
+      ...(sceneNowEmpty
+        ? {
+            importedGlbUrl: null,
+            importedGlbName: null,
+            animationSeekTime: null
+          }
+        : {})
     })
+    pruneExternalGeometries(collectActiveExternalGeomIds(get()))
+    pruneRiggedScenes(collectActiveRiggedSceneIds(get()))
   },
 
   duplicateSelected: () => {
     const state = get()
     if (state.selectedIds.length === 0) return
+
+    // Filter to top-level selected roots (skip nodes whose ancestor is also selected)
+    const selectedSet = new Set(state.selectedIds)
+    const topLevelSelected = state.selectedIds.filter((id) => {
+      let cur = state.nodes[id]
+      if (!cur) return false
+      while (cur.parentId) {
+        if (selectedSet.has(cur.parentId)) return false
+        cur = state.nodes[cur.parentId]
+        if (!cur) break
+      }
+      return true
+    })
+    if (topLevelSelected.length === 0) return
+
     state.pushHistory()
 
     const nextNodes = { ...state.nodes }
     const nextRootIds = [...state.rootIds]
     const newSelected: string[] = []
 
-    for (const srcId of state.selectedIds) {
+    const cloneNodeWithRig = (src: SceneNodeData): SceneNodeData => {
+      const cloned = structuredClone(src)
+      if (src.riggedSceneId) {
+        const origEntry = getRiggedScene(src.riggedSceneId)
+        if (origEntry) {
+          const newRigId = generateNodeId('rig')
+          const clonedScene = SkeletonUtils.clone(origEntry.scene) as THREE.Group
+          registerRiggedScene(newRigId, {
+            scene: clonedScene,
+            animations: origEntry.animations.map((c) => c.clone()),
+            boneCount: origEntry.boneCount
+          })
+          cloned.riggedSceneId = newRigId
+        }
+      }
+      return cloned
+    }
+
+    for (const srcId of topLevelSelected) {
       const src = state.nodes[srcId]
       if (!src) continue
 
@@ -629,7 +830,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       idMap.set(srcId, newRootId)
 
       const clonedRoot: SceneNodeData = {
-        ...structuredClone(src),
+        ...cloneNodeWithRig(src),
         id: newRootId,
         name: `${src.name}_Copy`,
         position: [src.position[0] + 0.5, src.position[1], src.position[2]]
@@ -647,7 +848,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         const newDescId = generateNodeId(desc.kind)
         idMap.set(descId, newDescId)
         nextNodes[newDescId] = {
-          ...structuredClone(desc),
+          ...cloneNodeWithRig(desc),
           id: newDescId,
           parentId: desc.parentId ? idMap.get(desc.parentId) ?? newRootId : newRootId
         }
@@ -678,7 +879,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
 
     state.pushHistory()
-    const toRemove = new Set([nodeA.id, nodeB.id])
+    const toRemove = new Set([
+      nodeA.id,
+      nodeB.id,
+      ...collectDescendants(state.nodes, nodeA.id),
+      ...collectDescendants(state.nodes, nodeB.id)
+    ])
     const nextNodes: Record<string, SceneNodeData> = {}
     for (const [id, node] of Object.entries(state.nodes)) {
       if (!toRemove.has(id)) {
@@ -692,20 +898,28 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       rootIds: [...state.rootIds.filter((id) => !toRemove.has(id)), res.resultNode.id],
       selectedIds: [res.resultNode.id]
     })
+    pruneExternalGeometries(collectActiveExternalGeomIds(get()))
+    pruneRiggedScenes(collectActiveRiggedSceneIds(get()))
     return { success: true }
   },
 
   scaleObjectToHeightCm: (id, targetHeightCm) => {
     const state = get()
-    const node = state.nodes[id]
-    if (!node || targetHeightCm <= 0) return
+    const initialNode = state.nodes[id]
+    if (!initialNode || targetHeightCm <= 0) return
 
-    const obj = getRegisteredObject(id)
+    // If a child mesh is selected, scale & ground its top-level root group
+    let targetNode = initialNode
+    while (targetNode.parentId && state.nodes[targetNode.parentId]) {
+      targetNode = state.nodes[targetNode.parentId]
+    }
+    if (targetNode.locked || initialNode.locked) return
+
+    const obj = getRegisteredObject(targetNode.id)
     if (!obj) return
 
-    obj.updateWorldMatrix(true, true)
-    const box = new THREE.Box3().setFromObject(obj)
-    if (box.isEmpty()) return
+    const box = computeObjectBoundingBox(targetNode.id)
+    if (!box) return
 
     const currentHeightM = box.max.y - box.min.y
     if (currentHeightM <= 0.0001) return
@@ -715,25 +929,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
     state.pushHistory()
     const newScale: [number, number, number] = [
-      Number((node.scale[0] * factor).toFixed(4)),
-      Number((node.scale[1] * factor).toFixed(4)),
-      Number((node.scale[2] * factor).toFixed(4))
+      Number((targetNode.scale[0] * factor).toFixed(4)),
+      Number((targetNode.scale[1] * factor).toFixed(4)),
+      Number((targetNode.scale[2] * factor).toFixed(4))
     ]
 
-    let newPosY = node.position[1]
-    if (node.parentId === null) {
-      // Keep bottom grounded at y = 0 after scaling around node.position
-      const distToBottom = node.position[1] - box.min.y
+    let newPosY = targetNode.position[1]
+    if (targetNode.parentId === null) {
+      // Keep bottom grounded at y = 0 after scaling around targetNode.position
+      const distToBottom = targetNode.position[1] - box.min.y
       newPosY = Number((distToBottom * factor).toFixed(4))
     }
 
     set((s) => ({
       nodes: {
         ...s.nodes,
-        [id]: {
-          ...s.nodes[id],
+        [targetNode.id]: {
+          ...s.nodes[targetNode.id],
           scale: newScale,
-          position: [node.position[0], newPosY, node.position[2]]
+          position: [targetNode.position[0], newPosY, targetNode.position[2]]
         }
       }
     }))
@@ -764,14 +978,100 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   clearActiveLocalGpuJob: () => set({ activeLocalGpuJob: null }),
   setLastLocalComfyJobType: (type) => set({ lastLocalComfyJobType: type }),
 
+  removeProjectModelRefs: (deletedFilenames, clearSceneIfActiveDeleted = true) => {
+    if (deletedFilenames.length === 0) return
+    const state = get()
+    const deletedSet = new Set(deletedFilenames)
+    const baseOf = (p: string | null | undefined) => (p ? p.split(/[/\\]/).pop() ?? p : '')
+
+    const nextGlbRefs = (state.phase2Assets.glbRefs ?? []).filter(
+      (ref) => !deletedSet.has(baseOf(ref))
+    )
+    const nextFbxRefs = (state.phase2Assets.fbxRefs ?? []).filter(
+      (ref) => !deletedSet.has(baseOf(ref))
+    )
+    const nextModelParents: Record<string, string> = {}
+    for (const [child, parent] of Object.entries(state.phase2Assets.modelParents ?? {})) {
+      if (!deletedSet.has(child) && !deletedSet.has(parent)) {
+        nextModelParents[child] = parent
+      }
+    }
+
+    const activeFileBase = baseOf(state.phase2Assets.activeModelFile)
+    const activeGlbNameBase = baseOf(state.importedGlbName)
+    const isActiveDeleted = Boolean(
+      (activeFileBase && deletedSet.has(activeFileBase)) ||
+        (activeGlbNameBase && deletedSet.has(activeGlbNameBase))
+    )
+
+    if (clearSceneIfActiveDeleted && isActiveDeleted) {
+      revokeProjectBlobUrls(state)
+      set({
+        nodes: {},
+        rootIds: [],
+        selectedIds: [],
+        past: [],
+        future: [],
+        importedGlbUrl: null,
+        importedGlbName: null,
+        activeAnimationIndex: 0,
+        isAnimationPlaying: true,
+        animationProgress: 0,
+        animationSeekTime: null,
+        hasUnsavedChanges: true,
+        phase2Assets: {
+          activeModelFile: null,
+          glbRefs: nextGlbRefs,
+          fbxRefs: nextFbxRefs,
+          modelParents: nextModelParents,
+          ...(state.phase2Assets.conceptFileMap
+            ? { conceptFileMap: state.phase2Assets.conceptFileMap }
+            : {})
+        }
+      })
+      pruneExternalGeometries(new Set())
+      pruneRiggedScenes(new Set())
+      return
+    }
+
+    set({
+      hasUnsavedChanges: true,
+      phase2Assets: {
+        ...state.phase2Assets,
+        ...(isActiveDeleted ? { activeModelFile: null } : {}),
+        glbRefs: nextGlbRefs,
+        fbxRefs: nextFbxRefs,
+        modelParents: nextModelParents
+      }
+    })
+  },
+
   importGlbBufferToScene: async (arrayBuffer, name = 'ComfyUI_Model', opts) => {
     try {
-      const { rootNode, childNodes } = await parseGlbArrayBufferToSceneNodes(arrayBuffer, name)
+      const { rootNode, childNodes } = await parseGlbArrayBufferToSceneNodes(
+        arrayBuffer,
+        name,
+        opts?.pbrDonorBuffer
+      )
+
+      const state = get()
+      if (opts?.expectedProjectId !== undefined && state.activeProjectId !== opts.expectedProjectId) {
+        // Project changed while parsing — discard newly registered geometries/rigged scenes
+        pruneExternalGeometries(collectActiveExternalGeomIds(state))
+        pruneRiggedScenes(collectActiveRiggedSceneIds(state))
+        return { success: false, error: 'Project changed while loading model.' }
+      }
+
       const blob = new Blob([arrayBuffer], { type: 'model/gltf-binary' })
       const blobUrl = URL.createObjectURL(blob)
 
-      const state = get()
-      state.pushHistory()
+      const prevUrls = {
+        importedGlbUrl: state.importedGlbUrl,
+        phase2Assets: state.phase2Assets
+      }
+      if (opts?.recordHistory !== false) {
+        state.pushHistory()
+      }
       const baseNodes = opts?.replaceScene ? {} : { ...state.nodes }
       const nextNodes = { ...baseNodes, [rootNode.id]: rootNode }
       for (const child of childNodes) {
@@ -780,24 +1080,55 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const nextRootIds = opts?.replaceScene ? [rootNode.id] : [...state.rootIds, rootNode.id]
 
       const sourceModelFile = opts?.sourceModelFile
-      const prevRefs = state.phase2Assets.glbRefs ?? []
-      const nextRefs = sourceModelFile
-        ? [sourceModelFile, ...prevRefs.filter((r) => r !== sourceModelFile)].slice(0, 20)
-        : prevRefs
+      const isFbxSource = Boolean(sourceModelFile && /\.fbx$/i.test(sourceModelFile))
+      const prevGlbRefs = state.phase2Assets.glbRefs ?? []
+      const prevFbxRefs = state.phase2Assets.fbxRefs ?? []
+      const nextGlbRefs =
+        sourceModelFile && !isFbxSource
+          ? [sourceModelFile, ...prevGlbRefs.filter((r) => r !== sourceModelFile)].slice(0, 20)
+          : prevGlbRefs
+      const nextFbxRefs =
+        sourceModelFile && isFbxSource
+          ? [sourceModelFile, ...prevFbxRefs.filter((r) => r !== sourceModelFile)].slice(0, 20)
+          : prevFbxRefs
+
+      const childBase = sourceModelFile ? sourceModelFile.split(/[/\\]/).pop() : undefined
+      const parentBase = opts?.parentModelFile ? opts.parentModelFile.split(/[/\\]/).pop() : undefined
+      const nextModelParents =
+        childBase && parentBase && childBase !== parentBase
+          ? { ...(state.phase2Assets.modelParents ?? {}), [childBase]: parentBase }
+          : state.phase2Assets.modelParents
+
+      const nextPhase2 = {
+        ...state.phase2Assets,
+        ...(sourceModelFile
+          ? { activeModelFile: sourceModelFile, glbRefs: nextGlbRefs, fbxRefs: nextFbxRefs }
+          : {}),
+        ...(nextModelParents ? { modelParents: nextModelParents } : {}),
+        ...(opts?.kind === 'rigged' ? { riggedGlbUrl: blobUrl } : { meshGlbUrl: blobUrl })
+      }
+      const keepUrls = new Set<string>([blobUrl])
+      if (nextPhase2.meshGlbUrl) keepUrls.add(nextPhase2.meshGlbUrl)
+      if (nextPhase2.riggedGlbUrl) keepUrls.add(nextPhase2.riggedGlbUrl)
+      revokeProjectBlobUrls(prevUrls, keepUrls)
 
       set({
         nodes: nextNodes,
         rootIds: nextRootIds,
         selectedIds: [rootNode.id],
         importedGlbUrl: blobUrl,
-        importedGlbName: name.endsWith('.glb') ? name : `${name}.glb`,
-        phase2Assets: {
-          ...state.phase2Assets,
-          ...(sourceModelFile ? { activeModelFile: sourceModelFile, glbRefs: nextRefs } : {}),
-          ...(opts?.kind === 'rigged' ? { riggedGlbUrl: blobUrl } : { meshGlbUrl: blobUrl })
-        },
-        hasUnsavedChanges: true
+        importedGlbName: name,
+        phase2Assets: nextPhase2,
+        activeAnimationIndex: 0,
+        isAnimationPlaying: true,
+        animationProgress: 0,
+        animationSeekTime: null,
+        hasUnsavedChanges: opts?.recordHistory === false ? state.hasUnsavedChanges : true
       })
+      if (opts?.replaceScene) {
+        pruneExternalGeometries(collectActiveExternalGeomIds(get()))
+        pruneRiggedScenes(collectActiveRiggedSceneIds(get()))
+      }
       return { success: true }
     } catch (err) {
       return {
@@ -984,12 +1315,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       .reverse()
       .find((m) => m.role === 'assistant' && m.aiResponse?.builderCode)
       ?.aiResponse?.builderCode
+    const persistNodes = state.phase2Assets.activeModelFile
+      ? stripHeavyNodeTextures(state.nodes)
+      : state.nodes
 
     const project: PromptRigProject = {
       version: 1,
       app: 'PromptRig3D',
       id: state.activeProjectId || generateNodeId('proj'),
       name: state.activeProjectName || 'New 3D Project',
+      projectFolder: state.activeProjectFolder ?? undefined,
       createdAt: state.activeProjectCreatedAt || Date.now(),
       updatedAt: Date.now(),
       thumbnail: captureProjectThumbnail(state.referenceImage),
@@ -999,13 +1334,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         historyImages: state.concept2DHistory
       },
       scene: {
-        nodes: state.nodes,
+        nodes: persistNodes,
         rootIds: state.rootIds,
         meshDensity: state.settings.meshDensity || 'balanced',
         builderCode: latestCode
       },
       chatMessages: state.chatMessages,
-      phase2Assets: {}
+      phase2Assets: {
+        activeModelFile: state.phase2Assets.activeModelFile ?? null,
+        glbRefs: state.phase2Assets.glbRefs ?? [],
+        fbxRefs: state.phase2Assets.fbxRefs ?? [],
+        modelParents: state.phase2Assets.modelParents ?? {},
+        conceptFileMap: state.phase2Assets.conceptFileMap ?? {}
+      }
     }
     return JSON.stringify(project, null, 2)
   },
@@ -1033,95 +1374,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }))
   },
 
+  showToast: (message, type = 'info') => {
+    toastCounter += 1
+    set({ toast: { id: toastCounter, type, message } })
+  },
+
+  clearToast: () => set({ toast: null }),
+
   setAiLoading: (loading) => set({ isAiLoading: loading }),
 
-  clearChat: () => set({ chatMessages: [] }),
-
-  startNewChat: () => {
-    const state = get()
-    const hasUserMessages = state.chatMessages.some((m) => m.role === 'user')
-    let nextSessions = [...state.chatSessions]
-
-    if (hasUserMessages) {
-      const firstUser = state.chatMessages.find((m) => m.role === 'user')
-      const title = firstUser
-        ? firstUser.content.replace(/\s+/g, ' ').slice(0, 38)
-        : 'Chat session'
-      const existingIdx = nextSessions.findIndex((s) => s.id === state.activeSessionId)
-      const sessionObj: ChatSession = {
-        id: state.activeSessionId,
-        title,
-        updatedAt: Date.now(),
-        messages: state.chatMessages
-      }
-      if (existingIdx >= 0) {
-        nextSessions[existingIdx] = sessionObj
-      } else {
-        nextSessions = [sessionObj, ...nextSessions]
-      }
-      nextSessions = nextSessions.slice(0, 5)
-      saveChatSessions(nextSessions)
-    }
-
-    set({
-      chatSessions: nextSessions,
-      activeSessionId: generateNodeId('session'),
-      chatMessages: [
-        {
-          id: generateNodeId('msg'),
-          role: 'assistant',
-          content:
-            'New chat session started. The model in the 3D viewport is preserved – describe what you want to change or create!',
-          timestamp: Date.now()
-        }
-      ]
-    })
-  },
-
-  loadChatSession: (sessionId) => {
-    const state = get()
-    const target = state.chatSessions.find((s) => s.id === sessionId)
-    if (!target) return
-
-    // Save current session first if it has user messages
-    let nextSessions = [...state.chatSessions]
-    if (state.chatMessages.some((m) => m.role === 'user')) {
-      const firstUser = state.chatMessages.find((m) => m.role === 'user')
-      const title = firstUser
-        ? firstUser.content.replace(/\s+/g, ' ').slice(0, 38)
-        : 'Chat session'
-      const currentObj: ChatSession = {
-        id: state.activeSessionId,
-        title,
-        updatedAt: Date.now(),
-        messages: state.chatMessages
-      }
-      const existingIdx = nextSessions.findIndex((s) => s.id === state.activeSessionId)
-      if (existingIdx >= 0) {
-        nextSessions[existingIdx] = currentObj
-      } else {
-        nextSessions = [currentObj, ...nextSessions]
-      }
-      nextSessions = nextSessions.slice(0, 5)
-      saveChatSessions(nextSessions)
-    }
-
-    set({
-      chatSessions: nextSessions,
-      activeSessionId: target.id,
-      chatMessages: target.messages
-    })
-  },
-
-  compressChat: () => {
-    set((s) => ({
-      chatMessages: compressChatMessages(s.chatMessages)
-    }))
-  },
-
   updateSettings: (patch) => {
+    let nextSettings: AISettings | null = null
     set((s) => {
       const next = { ...s.settings, ...patch }
+      nextSettings = next
       try {
         localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next))
       } catch {
@@ -1129,6 +1395,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
       return { settings: next }
     })
+    if (nextSettings && (patch.mcpEnabled !== undefined || patch.mcpPort !== undefined)) {
+      const cfg = nextSettings as AISettings
+      void window.promptrig3d
+        ?.setMcpConfig(cfg.mcpEnabled, cfg.mcpPort)
+        .then((st) => set({ mcpStatus: st }))
+        .catch(() => {})
+    }
   },
 
   setSettingsModalOpen: (open) =>
@@ -1147,19 +1420,90 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       exportDefaultFormat: format ?? s.exportDefaultFormat
     })),
   setMcpStatus: (mcpStatus) => set({ mcpStatus }),
-  setPipelineStage: (pipelineStage) => set({ pipelineStage, hasUnsavedChanges: true }),
-  setMesh3DTrack: (mesh3DTrack) => set({ mesh3DTrack }),
+  setPipelineStage: (pipelineStage) =>
+    set((s) => (s.pipelineStage === pipelineStage ? s : { pipelineStage })),
   setReferenceImage: (referenceImage) => set({ referenceImage, hasUnsavedChanges: true }),
-  pushConcept2DImage: (imgUrl) =>
-    set((s) => ({
-      referenceImage: imgUrl,
+  pushConcept2DImage: (imgUrl, assetFiles) =>
+    set((s) => {
+      const nextHistory = [imgUrl, ...s.concept2DHistory.filter((i) => i !== imgUrl)].slice(0, 8)
+      const nextConceptFileMap =
+        assetFiles && assetFiles.length > 0
+          ? {
+              ...(s.phase2Assets.conceptFileMap ?? {}),
+              [getConceptImageKey(imgUrl)]: assetFiles
+            }
+          : s.phase2Assets.conceptFileMap
+      return {
+        referenceImage: imgUrl,
+        hasUnsavedChanges: true,
+        concept2DHistory: nextHistory,
+        ...(nextConceptFileMap
+          ? { phase2Assets: { ...s.phase2Assets, conceptFileMap: nextConceptFileMap } }
+          : {})
+      }
+    }),
+  removeConcept2DImage: (imgUrl) => {
+    const state = get()
+    const idx = state.concept2DHistory.indexOf(imgUrl)
+    const nextHistory = state.concept2DHistory.filter((i) => i !== imgUrl)
+    const nextRef =
+      state.referenceImage === imgUrl
+        ? (nextHistory[Math.min(Math.max(0, idx), nextHistory.length - 1)] ?? null)
+        : state.referenceImage
+
+    const key = getConceptImageKey(imgUrl)
+    const currentMap = state.phase2Assets.conceptFileMap ?? {}
+    const filesToDelete = currentMap[key] ?? []
+    const nextMap: Record<string, string[]> = { ...currentMap }
+    delete nextMap[key]
+
+    set({
+      referenceImage: nextRef,
+      concept2DHistory: nextHistory,
       hasUnsavedChanges: true,
-      concept2DHistory: [imgUrl, ...s.concept2DHistory.filter((i) => i !== imgUrl)].slice(0, 8)
-    })),
+      phase2Assets: {
+        ...state.phase2Assets,
+        conceptFileMap: nextMap
+      }
+    })
+    return filesToDelete
+  },
+  pruneOtherConcept2DImages: () => {
+    const state = get()
+    const active = state.referenceImage
+    if (!active) return []
+    const removed = state.concept2DHistory.filter((i) => i !== active)
+    if (removed.length === 0) return []
+
+    const currentMap = state.phase2Assets.conceptFileMap ?? {}
+    const nextMap: Record<string, string[]> = { ...currentMap }
+    const filesToDelete: string[] = []
+    for (const img of removed) {
+      const key = getConceptImageKey(img)
+      const mapped = currentMap[key]
+      if (mapped && mapped.length > 0) {
+        filesToDelete.push(...mapped)
+      }
+      delete nextMap[key]
+    }
+
+    const nextHistory = state.concept2DHistory.includes(active) ? [active] : []
+    set({
+      concept2DHistory: nextHistory,
+      hasUnsavedChanges: true,
+      phase2Assets: {
+        ...state.phase2Assets,
+        conceptFileMap: nextMap
+      }
+    })
+    return filesToDelete
+  },
   setLocalEngineHealth: (patch) =>
     set((s) => ({ localEngineHealth: { ...s.localEngineHealth, ...patch } })),
 
   createNewProject: ({ name, projectFolder, startStage, initialImage }) => {
+    const prev = get()
+    revokeProjectBlobUrls(prev)
     const now = Date.now()
     const id = generateNodeId('proj')
     const cleanName = name?.trim() || 'New 3D Project'
@@ -1170,7 +1514,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const welcomeContent =
       startStage === 'concept_2d'
         ? `Project **${cleanName}** created at Step 1 (2D Concept). Upload or generate a 2D image and send it forward to 3D!`
-        : `Project **${cleanName}** created! Generate a 3D mesh from a 2D concept image or refine with Hi3D v1.0.`
+        : `Project **${cleanName}** created! Generate a 3D mesh from a 2D concept image with Pixal3D / TRELLIS.2.`
 
     const welcomeMsg: ChatMessage = {
       id: generateNodeId('msg'),
@@ -1215,7 +1559,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       hasUnsavedChanges: false,
       recentProjects,
       pipelineStage: startStage,
-      mesh3DTrack: 'local_img23d',
       nodes: starterScene.nodes,
       rootIds: starterScene.rootIds,
       selectedIds: starterScene.selectedIds,
@@ -1224,15 +1567,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       importedGlbUrl: null,
       importedGlbName: null,
       phase2Assets: {},
+      activeAnimationIndex: 0,
+      isAnimationPlaying: true,
+      animationProgress: 0,
+      animationSeekTime: null,
       referenceImage: initialImage ?? null,
       concept2DHistory: initialImage ? [initialImage] : [],
       chatMessages: [welcomeMsg]
     })
+    pruneExternalGeometries(new Set())
+    pruneRiggedScenes(new Set())
   },
 
   openProjectObject: (project) => {
-    const recentProjects = upsertRecentProject(project)
     const state = get()
+    revokeProjectBlobUrls(state)
+    const recentProjects = upsertRecentProject(project)
     if (project.scene.meshDensity && project.scene.meshDensity !== state.settings.meshDensity) {
       state.updateSettings({ meshDensity: project.scene.meshDensity })
     }
@@ -1245,19 +1595,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       hasUnsavedChanges: false,
       recentProjects,
       pipelineStage: stepNumberToStage(project.activeStep),
-      mesh3DTrack: 'local_img23d',
       nodes: project.scene.nodes,
       rootIds: project.scene.rootIds,
       selectedIds: project.scene.rootIds.length > 0 ? [project.scene.rootIds[0]] : [],
       past: [],
       future: [],
       importedGlbUrl: null,
-      importedGlbName: savedActiveModel ? savedActiveModel.split('/').pop() ?? null : null,
+      importedGlbName: savedActiveModel ? savedActiveModel.split(/[/\\]/).pop() ?? null : null,
       phase2Assets: {
         activeModelFile: savedActiveModel,
         glbRefs: project.phase2Assets?.glbRefs ?? [],
-        fbxRefs: project.phase2Assets?.fbxRefs ?? []
+        fbxRefs: project.phase2Assets?.fbxRefs ?? [],
+        modelParents: project.phase2Assets?.modelParents ?? {},
+        conceptFileMap: project.phase2Assets?.conceptFileMap ?? {}
       },
+      activeAnimationIndex: 0,
+      isAnimationPlaying: true,
+      animationProgress: 0,
+      animationSeekTime: null,
       referenceImage: project.concept2D?.referenceImage ?? null,
       concept2DHistory: project.concept2D?.historyImages ?? [],
       chatMessages:
@@ -1272,29 +1627,132 @@ export const useEditorStore = create<EditorState>((set, get) => ({
               }
             ]
     })
+    pruneExternalGeometries(new Set())
+    pruneRiggedScenes(new Set())
 
-    // Rehydrate saved 3D .glb from the project folder's models/ directory automatically!
+    // Rehydrate saved 2D concepts (concepts/) + 3D model (.glb/.fbx/.gltf) + PBR donor GLB (models/) automatically!
     const folder = project.projectFolder
     const api = window.promptrig3d
     if (folder && api?.readProjectAsset) {
       void (async () => {
         try {
           let modelRel = savedActiveModel
-          if (!modelRel && api.listProjectAssets) {
+          let assetsModels: string[] = []
+          let assetsConcepts: string[] = []
+          if (api.listProjectAssets) {
             const assets = await api.listProjectAssets(folder)
-            const latestGlb = assets.models.find((f) => /\.glb$/i.test(f))
-            if (latestGlb) modelRel = `models/${latestGlb}`
+            assetsModels = assets.models
+            assetsConcepts = assets.concepts
+            if (!modelRel) {
+              const latestModel = assetsModels.find((f) => /\.(glb|fbx|gltf)$/i.test(f))
+              if (latestModel) modelRel = `models/${latestModel}`
+            }
           }
+
+          // Rehydrate 2D concept images from the chosen project folder when localStorage stripped them
+          if (!project.concept2D?.referenceImage && assetsConcepts.length > 0) {
+            const imageFiles = assetsConcepts.filter((f) => /\.(png|jpe?g|webp)$/i.test(f))
+            const cutoutSet = new Set(
+              imageFiles
+                .filter((f) => /_cutout\.[^.]+$/i.test(f))
+                .map((f) => f.replace(/_cutout\.[^.]+$/i, ''))
+            )
+            // Prefer final cutout over its paired raw image in the versions strip
+            const selectedFiles = imageFiles
+              .filter((f) => {
+                if (/_raw\.[^.]+$/i.test(f)) {
+                  return !cutoutSet.has(f.replace(/_raw\.[^.]+$/i, ''))
+                }
+                return true
+              })
+              .slice(0, 8)
+
+            const restoredImages: string[] = []
+            const restoredFileMap: Record<string, string[]> = {}
+            const toDataUrl = (buf: ArrayBuffer, name: string): string => {
+              const ext = name.split('.').pop()?.toLowerCase()
+              const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png'
+              const bytes = new Uint8Array(buf)
+              let binary = ''
+              const chunkSize = 0x8000
+              for (let i = 0; i < bytes.length; i += chunkSize) {
+                binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+              }
+              return `data:${mime};base64,${btoa(binary)}`
+            }
+
+            const conceptResults = await Promise.all(
+              selectedFiles.map(async (cFile) => {
+                const cRes = await api.readProjectAsset(folder, 'concepts', cFile).catch(() => null)
+                return { cFile, cRes }
+              })
+            )
+            if (get().activeProjectId !== project.id) return
+
+            for (const { cFile, cRes } of conceptResults) {
+              if (cRes?.success && cRes.data) {
+                const dataUrl = toDataUrl(cRes.data, cFile)
+                restoredImages.push(dataUrl)
+                const linked: string[] = [cFile]
+                if (/_cutout\.[^.]+$/i.test(cFile)) {
+                  const rawBase = cFile.replace(/_cutout\.[^.]+$/i, '')
+                  const rawMatch = imageFiles.find(
+                    (f) => /_raw\.[^.]+$/i.test(f) && f.replace(/_raw\.[^.]+$/i, '') === rawBase
+                  )
+                  if (rawMatch) linked.push(rawMatch)
+                }
+                restoredFileMap[getConceptImageKey(dataUrl)] = linked
+              }
+            }
+
+            if (
+              restoredImages.length > 0 &&
+              get().activeProjectId === project.id &&
+              !get().referenceImage
+            ) {
+              set((s) => ({
+                referenceImage: restoredImages[0],
+                concept2DHistory: restoredImages,
+                phase2Assets: {
+                  ...s.phase2Assets,
+                  conceptFileMap: {
+                    ...restoredFileMap,
+                    ...s.phase2Assets.conceptFileMap
+                  }
+                }
+              }))
+            }
+          }
+
           if (!modelRel) return
           const filename = modelRel.split(/[/\\]/).pop()
           if (!filename) return
+          let pbrDonorBuffer: ArrayBuffer | undefined
+          if (/\.fbx$/i.test(filename)) {
+            const donorName = findPbrDonorForModel(
+              filename,
+              assetsModels,
+              project.phase2Assets?.modelParents ?? {}
+            )
+            if (donorName) {
+              const donorRes = await api.readProjectAsset(folder, 'models', donorName).catch(() => null)
+              if (donorRes?.success && donorRes.data) {
+                pbrDonorBuffer = donorRes.data
+              }
+            }
+          }
           const res = await api.readProjectAsset(folder, 'models', filename)
           if (res.success && res.data && get().activeProjectId === project.id) {
             await get().importGlbBufferToScene(res.data, filename, {
               replaceScene: true,
-              sourceModelFile: `models/${filename}`
+              sourceModelFile: `models/${filename}`,
+              pbrDonorBuffer,
+              recordHistory: false,
+              expectedProjectId: project.id
             })
-            set({ hasUnsavedChanges: false })
+            if (get().activeProjectId === project.id) {
+              set({ hasUnsavedChanges: false })
+            }
           }
         } catch {
           // Non-fatal if file was moved externally
@@ -1318,23 +1776,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       .find((m) => m.role === 'assistant' && m.aiResponse?.builderCode)
       ?.aiResponse?.builderCode
 
-    // Strip bulky base64 PBR maps from project JSON when the source .glb is saved in models/
-    const persistNodes: Record<string, SceneNodeData> = {}
-    for (const [id, n] of Object.entries(state.nodes)) {
-      if (n.externalGeometryId && n.material && state.phase2Assets.activeModelFile) {
-        const {
-          mapDataUrl: _m,
-          roughnessMapDataUrl: _r,
-          metalnessMapDataUrl: _mt,
-          normalMapDataUrl: _n,
-          aoMapDataUrl: _ao,
-          ...restMat
-        } = n.material
-        persistNodes[id] = { ...n, material: restMat }
-      } else {
-        persistNodes[id] = n
-      }
-    }
+    // Strip bulky base64 PBR maps from project JSON when the source model is saved in models/
+    const persistNodes = state.phase2Assets.activeModelFile
+      ? stripHeavyNodeTextures(state.nodes)
+      : state.nodes
+
+    const rawThumbnail = captureProjectThumbnail(state.referenceImage)
+    const fallbackThumb =
+      rawThumbnail ??
+      state.recentProjects.find((p) => p.id === state.activeProjectId)?.thumbnail ??
+      null
 
     const proj: PromptRigProject = {
       version: 1,
@@ -1344,11 +1795,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       projectFolder: state.activeProjectFolder ?? undefined,
       createdAt: state.activeProjectCreatedAt || Date.now(),
       updatedAt: Date.now(),
-      thumbnail: captureProjectThumbnail(state.referenceImage),
+      thumbnail: fallbackThumb,
       activeStep: stageToStepNumber(state.pipelineStage),
+      // Keep project.prig.json slim for disk-backed projects: real images live in concepts/
       concept2D: {
-        referenceImage: state.referenceImage,
-        historyImages: state.concept2DHistory
+        referenceImage: state.activeProjectFolder ? null : state.referenceImage,
+        historyImages: state.activeProjectFolder ? [] : state.concept2DHistory
       },
       scene: {
         nodes: persistNodes,
@@ -1360,7 +1812,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       phase2Assets: {
         activeModelFile: state.phase2Assets.activeModelFile ?? null,
         glbRefs: state.phase2Assets.glbRefs ?? [],
-        fbxRefs: state.phase2Assets.fbxRefs ?? []
+        fbxRefs: state.phase2Assets.fbxRefs ?? [],
+        modelParents: state.phase2Assets.modelParents ?? {},
+        conceptFileMap: state.phase2Assets.conceptFileMap ?? {}
       }
     }
 
@@ -1368,6 +1822,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (state.activeProjectFolder) {
       const api = window.promptrig3d
       void api?.saveProjectToFolder(state.activeProjectFolder, JSON.stringify(proj, null, 2))
+    }
+
+    // If the 2D reference image was too large for synchronous DOM compression, compress it in the background
+    if (!rawThumbnail && state.referenceImage) {
+      const targetId = proj.id
+      void compressThumbnailDataUrl(state.referenceImage).then((compressed) => {
+        if (!compressed) return
+        const nextRecent = updateRecentProjectThumbnail(targetId, compressed)
+        set({ recentProjects: nextRecent })
+      })
     }
     set({
       recentProjects,
@@ -1387,21 +1851,55 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 
-  closeProjectToHub: () => set({ activeProjectId: null }),
+  closeProjectToHub: () => {
+    revokeProjectBlobUrls(get())
+    set({
+      activeProjectId: null,
+      past: [],
+      future: [],
+      nodes: {},
+      rootIds: [],
+      selectedIds: [],
+      importedGlbUrl: null,
+      importedGlbName: null,
+      phase2Assets: {}
+    })
+    pruneExternalGeometries(new Set())
+    pruneRiggedScenes(new Set())
+  },
 
-  deleteProjectFromHub: (id) => {
+  deleteProjectFromHub: async (id) => {
     const target = get().recentProjects.find((p) => p.id === id)
     if (target?.projectFolder) {
       const api = window.promptrig3d
-      void api?.deleteProjectFolder(target.projectFolder)
+      if (api?.deleteProjectFolder) {
+        const res = await api.deleteProjectFolder(target.projectFolder).catch((err: unknown) => ({
+          success: false,
+          error: err instanceof Error ? err.message : String(err)
+        }))
+        if (!res.success) {
+          get().showToast(res.error || 'Could not delete project folder on disk.', 'error')
+          return
+        }
+      }
     }
     const recentProjects = deleteRecentProject(id)
     set({ recentProjects })
   },
 
   renameProjectInHub: (id, name) => {
-    const recentProjects = renameRecentProject(id, name)
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const target = get().recentProjects.find((p) => p.id === id)
+    const recentProjects = renameRecentProject(id, trimmed)
     set({ recentProjects })
+    if (target?.projectFolder) {
+      const updated = recentProjects.find((p) => p.id === id)
+      const api = window.promptrig3d
+      if (updated && api?.saveProjectToFolder) {
+        void api.saveProjectToFolder(target.projectFolder, JSON.stringify(updated, null, 2))
+      }
+    }
   },
 
   setDiscoveredModels: (provider, models) =>

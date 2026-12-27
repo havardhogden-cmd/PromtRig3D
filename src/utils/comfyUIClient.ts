@@ -29,46 +29,13 @@ async function comfyFetch(
 ): Promise<Response> {
   const { timeoutMs, signal, ...rest } = init
   const combinedSignal =
-    timeoutMs && !signal ? AbortSignal.timeout(timeoutMs) : signal
+    timeoutMs && signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+      : timeoutMs
+        ? AbortSignal.timeout(timeoutMs)
+        : signal
 
-  // FormData cannot be JSON-proxied; call ComfyUI directly
-  if (rest.body instanceof FormData) {
-    return await fetch(targetUrl, { ...rest, signal: combinedSignal })
-  }
-
-  try {
-    return await fetch(targetUrl, { ...rest, signal: combinedSignal })
-  } catch (directErr) {
-    // Fallback to Electron /api/proxy if direct fetch fails in browser context
-    const useElectronProxy =
-      typeof window !== 'undefined' &&
-      window.location.hostname === '127.0.0.1' &&
-      targetUrl.startsWith('http')
-
-    if (!useElectronProxy) throw directErr
-
-    const method = (rest.method ?? 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET'
-    let parsedBody: unknown = undefined
-    if (typeof rest.body === 'string') {
-      try {
-        parsedBody = JSON.parse(rest.body)
-      } catch {
-        parsedBody = rest.body
-      }
-    }
-
-    return await fetch('/api/proxy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: combinedSignal,
-      body: JSON.stringify({
-        url: targetUrl,
-        method,
-        headers: (rest.headers as Record<string, string>) ?? { 'Content-Type': 'application/json' },
-        ...(method === 'POST' ? { body: parsedBody } : {})
-      })
-    })
-  }
+  return await fetch(targetUrl, { ...rest, signal: combinedSignal })
 }
 
 export async function freeComfyUIMemory(comfyuiUrl = 'http://127.0.0.1:8188'): Promise<void> {
@@ -356,6 +323,8 @@ export async function pollComfyJob(
     }
   }
 
+  let consecutiveHttpFailures = 0
+
   try {
     while (true) {
       if (signal?.aborted) {
@@ -363,12 +332,30 @@ export async function pollComfyJob(
         throw new DOMException('Job was cancelled by user.', 'AbortError')
       }
 
-      const res = await comfyFetch(`${base}/history/${encodeURIComponent(promptId)}`, {
-        timeoutMs: 4000,
-        signal
-      })
+      let res: Response | null = null
+      try {
+        res = await comfyFetch(`${base}/history/${encodeURIComponent(promptId)}`, {
+          timeoutMs: 4000,
+          signal
+        })
+      } catch (fetchErr) {
+        if (signal?.aborted) {
+          await interruptComfyJob(base)
+          throw new DOMException('Job was cancelled by user.', 'AbortError')
+        }
+        const errName = (fetchErr as { name?: string })?.name
+        if (errName === 'TimeoutError') {
+          consecutiveHttpFailures++
+          if (consecutiveHttpFailures >= 15) {
+            throw new Error('ComfyUI stopped responding while polling job status.')
+          }
+          continue
+        }
+        throw fetchErr
+      }
 
       if (res.ok) {
+        consecutiveHttpFailures = 0
         const hist = (await res.json()) as Record<
           string,
           {
@@ -413,6 +400,28 @@ export async function pollComfyJob(
                       subfolder: typed.subfolder ?? '',
                       type: typed.type ?? 'output'
                     })
+                  } else if (
+                    typeof item === 'string' &&
+                    /\.(fbx|glb|gltf|obj|png|webp)$/i.test(item)
+                  ) {
+                    const rawNorm = item.replace(/\\/g, '/')
+                    const isAbsPath = /^[a-zA-Z]:\//.test(rawNorm) || rawNorm.startsWith('/')
+                    let relPath = rawNorm.replace(/^\/+/, '')
+                    if (isAbsPath) {
+                      const outMatch = rawNorm.match(/(?:^|\/)output\/(.+)$/i)
+                      if (outMatch && outMatch[1]) {
+                        relPath = outMatch[1]
+                      } else {
+                        const baseSlash = rawNorm.lastIndexOf('/')
+                        relPath = baseSlash >= 0 ? rawNorm.slice(baseSlash + 1) : rawNorm
+                      }
+                    }
+                    const slashIdx = relPath.lastIndexOf('/')
+                    files.push({
+                      filename: slashIdx >= 0 ? relPath.slice(slashIdx + 1) : relPath,
+                      subfolder: slashIdx >= 0 ? relPath.slice(0, slashIdx) : '',
+                      type: 'output'
+                    })
                   }
                 }
               }
@@ -423,6 +432,11 @@ export async function pollComfyJob(
             return files
           }
         }
+      } else {
+        consecutiveHttpFailures++
+        if (consecutiveHttpFailures >= 10) {
+          throw new Error(`ComfyUI /history returned HTTP ${res.status} repeatedly.`)
+        }
       }
 
       await new Promise<void>((resolve, reject) => {
@@ -432,6 +446,7 @@ export async function pollComfyJob(
             'abort',
             () => {
               clearTimeout(timer)
+              void interruptComfyJob(base)
               reject(new DOMException('Job was cancelled by user.', 'AbortError'))
             },
             { once: true }
@@ -461,7 +476,7 @@ export async function downloadComfyOutput(
     subfolder: fileDesc.subfolder ?? '',
     type: fileDesc.type ?? 'output'
   })
-  const res = await comfyFetch(`${base}/view?${qs.toString()}`, { signal })
+  const res = await comfyFetch(`${base}/view?${qs.toString()}`, { signal, cache: 'no-store' })
   if (!res.ok) {
     throw new Error(`Could not download ComfyUI file (${res.status}): ${fileDesc.filename}`)
   }
@@ -1177,19 +1192,20 @@ export function buildImageTo3DWorkflow(
       }
     }
     meshForDecimate = ['12r', 0]
-    if (useFillHoles) {
-      workflow['12f'] = {
-        class_type: 'FillHoles',
-        inputs: {
-          mesh: ['12r', 0],
-          max_perimeter: 0.03,
-          weld_epsilon_rel: 1e-5,
-          max_vertices: 16,
-          fill_chains: false
-        }
+  }
+
+  if (useFillHoles) {
+    workflow['12f'] = {
+      class_type: 'FillHoles',
+      inputs: {
+        mesh: meshForDecimate,
+        max_perimeter: 0.03,
+        weld_epsilon_rel: 1e-5,
+        max_vertices: 16,
+        fill_chains: false
       }
-      meshForDecimate = ['12f', 0]
     }
+    meshForDecimate = ['12f', 0]
   }
 
   workflow['13'] = {
@@ -1337,114 +1353,6 @@ export function buildImageTo3DWorkflow(
   return workflow
 }
 
-export interface Hi3DRefineOptions {
-  /** Sparc3D extraction resolution ladder: '512' (1 pass) or '1024' (2 passes). '1536' is blocked for 12 GB GPUs. */
-  resolution?: '512' | '1024' | '1536'
-  /** 'fp8' recommended for 1024³ on 12 GB VRAM (~2 GB per transformer); 'fp16' recommended for 512³. */
-  weightDtype?: 'fp16' | 'fp8'
-  /** Optional target face count after refinement for game-ready output */
-  targetFaceCount?: number
-  seed?: number
-}
-
-/**
- * Builds a ComfyUI-Hi3D (pure PyTorch) geometry refinement workflow based on Hi3D v1.0 (Sparc3D).
- * Takes a coarse mesh (e.g. from Trellis 2) and the matching reference image in the same orientation.
- *
- * Refinement ladder:
- *  - 512³:  Pass 1 only (64³ grid, ~80k voxels) using transformer_512
- *  - 1024³: Pass 1 + Pass 2 (128³ grid, ~90k voxels) using transformer_1024
- *  - 1536³: Pass 1 + Pass 2 + Pass 3 (192³ grid, ~110k voxels) — requires 24 GB+ VRAM
- */
-export function buildHi3DRefineWorkflow(
-  imageFilename: string,
-  coarseMeshFilename: string,
-  options?: Hi3DRefineOptions
-): Record<string, unknown> {
-  const resolution = options?.resolution ?? '1024'
-  if (resolution === '1536') {
-    throw new Error(
-      'Hi3D v1.0 at 1536³ requires 24 GB+ VRAM and is disabled on 12 GB GPUs to prevent out-of-memory crashes. Choose 1024³ (fp8) for best quality on 12 GB VRAM.'
-    )
-  }
-
-  const weightDtype = options?.weightDtype ?? (resolution === '1024' ? 'fp8' : 'fp16')
-  const transformerFile =
-    resolution === '1024'
-      ? 'hi3d/hi3d_transformer_1024.safetensors'
-      : 'hi3d/hi3d_transformer_512.safetensors'
-  const seed = options?.seed ?? Math.floor(Math.random() * 1_000_000)
-
-  const workflow: Record<string, unknown> = {
-    '1': {
-      class_type: 'LoadImage',
-      inputs: { image: imageFilename }
-    },
-    '2': {
-      class_type: 'Load3D',
-      inputs: { model_file: coarseMeshFilename }
-    },
-    '3': {
-      class_type: 'LoadHi3DTransformer',
-      inputs: {
-        model_name: transformerFile,
-        weight_dtype: weightDtype
-      }
-    },
-    '4': {
-      class_type: 'LoadHi3DVAE',
-      inputs: {
-        vae_name: 'hi3d/hi3d_sparse_vae.safetensors'
-      }
-    },
-    '5': {
-      class_type: 'Hi3DConditioning',
-      inputs: {
-        image: ['1', 0]
-      }
-    },
-    '6': {
-      class_type: 'Hi3DRefineMesh',
-      inputs: {
-        model: ['3', 0],
-        vae: ['4', 0],
-        conditioning: ['5', 0],
-        mesh: ['2', 0],
-        resolution: Number(resolution),
-        seed
-      }
-    }
-  }
-
-  if (options?.targetFaceCount && options.targetFaceCount > 0) {
-    workflow['7'] = {
-      class_type: 'DecimateMesh',
-      inputs: {
-        mesh: ['6', 0],
-        target_face_count: options.targetFaceCount,
-        placement_mode: 'midpoint'
-      }
-    }
-    workflow['8'] = {
-      class_type: 'SaveGLB',
-      inputs: {
-        mesh: ['7', 0],
-        filename_prefix: `PromptRig3D_Hi3D_${resolution}`
-      }
-    }
-  } else {
-    workflow['7'] = {
-      class_type: 'SaveGLB',
-      inputs: {
-        mesh: ['6', 0],
-        filename_prefix: `PromptRig3D_Hi3D_${resolution}`
-      }
-    }
-  }
-
-  return workflow
-}
-
 export interface Direct3DV3RefineOptions {
   /** Final SDF voxel grid resolution ('512' fast, '1024' 12 GB recommended, '1536' requires ~13-15 GB VRAM). */
   resolution?: '512' | '1024' | '1536'
@@ -1457,6 +1365,8 @@ export interface Direct3DV3RefineOptions {
   clipVisionName?: string
   /** Optional target face count after refinement */
   targetFaceCount?: number
+  /** Run native ComfyUI BiRefNet background removal and pass mask to Direct3DV3Conditioning */
+  useComfyBiRefNet?: boolean
   seed?: number
 }
 
@@ -1477,12 +1387,35 @@ export function buildDirect3DV3Workflow(
   const model1024 = options?.model1024 ?? 'direct3d_v3_1.1_1024_int8_convrot.safetensors'
   const model1536 = options?.model1536 ?? 'direct3d_v3_1.1_1536_int8_convrot.safetensors'
   const clipVisionName = options?.clipVisionName ?? 'dino_v3_vit_h_bf16.safetensors'
+  const useComfyBiRefNet = Boolean(options?.useComfyBiRefNet)
+
+  const conditioningInputs: Record<string, unknown> = {
+    clip_vision: ['3', 0],
+    resolution: '512',
+    mesh: ['2m', 0],
+    front_image: ['1', 0]
+  }
+  if (useComfyBiRefNet) {
+    conditioningInputs.front_mask = ['1b', 0]
+  }
 
   const workflow: Record<string, unknown> = {
     '1': {
       class_type: 'LoadImage',
       inputs: { image: imageFilename }
     },
+    ...(useComfyBiRefNet
+      ? {
+          '1a': {
+            class_type: 'LoadBackgroundRemovalModel',
+            inputs: { bg_removal_name: 'birefnet.safetensors' }
+          },
+          '1b': {
+            class_type: 'RemoveBackground',
+            inputs: { bg_removal_model: ['1a', 0], image: ['1', 0] }
+          }
+        }
+      : {}),
     '2': {
       class_type: 'Load3DAdvanced',
       inputs: {
@@ -1508,12 +1441,7 @@ export function buildDirect3DV3Workflow(
     },
     '5': {
       class_type: 'Direct3DV3Conditioning',
-      inputs: {
-        clip_vision: ['3', 0],
-        resolution: '512',
-        mesh: ['2m', 0],
-        front_image: ['1', 0]
-      }
+      inputs: conditioningInputs
     },
     '6': {
       class_type: 'KSampler',
@@ -1635,21 +1563,390 @@ export function buildDirect3DV3Workflow(
   return workflow
 }
 
-export function buildAutoRigWorkflow(
-  _glbFilename: string,
-  _options?: { characterType?: 'humanoid' | 'quadruped' | 'auto' }
-): Record<string, unknown> {
-  throw new Error(
-    'Auto-rigging (MIA – Make It Animatable) is missing installed ComfyUI custom nodes and model weights. This feature will be enabled once MIA nodes are installed.'
-  )
+export interface MeshOptimizeOptions {
+  targetTriangles: number
+  fillHoles?: boolean
+  weldVertices?: boolean
+  smoothNormals?: boolean
 }
 
-export function buildMotionWorkflow(
-  _riggedFilename: string,
-  _motionPrompt: string,
-  _options?: { durationSeconds?: number; fps?: number }
+/**
+ * Native ComfyUI LOD / Mesh Optimizer workflow.
+ * Runs Load3DAdvanced -> Get3DComponents -> [WeldVertices] -> [FillHoles] -> DecimateMesh(midpoint) -> [MeshSmoothNormals] -> SaveGLB.
+ * Note: Decimate outputs geometry-only (no UV textures preserved after simplification).
+ */
+export function buildMeshOptimizeWorkflow(
+  meshFilename: string,
+  options: MeshOptimizeOptions
 ): Record<string, unknown> {
-  throw new Error(
-    'Text-to-animation (HY-Motion 1.0 Lite) is missing installed ComfyUI custom nodes and model weights. This feature will be enabled once HY-Motion nodes are installed.'
-  )
+  const targetFaceCount = Math.max(500, Math.round(options.targetTriangles))
+  const weldVertices = options.weldVertices !== false
+  const fillHoles = Boolean(options.fillHoles)
+  const smoothNormals = options.smoothNormals !== false
+
+  const workflow: Record<string, unknown> = {
+    '1': {
+      class_type: 'Load3DAdvanced',
+      inputs: {
+        model_file: meshFilename,
+        viewport_state: {},
+        width: 1024,
+        height: 1024
+      }
+    },
+    '2': {
+      class_type: 'Get3DComponents',
+      inputs: {
+        model_3d: ['1', 0]
+      }
+    }
+  }
+
+  let latestMesh: [string, number] = ['2', 0]
+
+  if (weldVertices) {
+    workflow['3w'] = {
+      class_type: 'WeldVertices',
+      inputs: {
+        mesh: latestMesh,
+        epsilon_rel: 1e-5,
+        epsilon_abs: 0.0
+      }
+    }
+    latestMesh = ['3w', 0]
+  }
+
+  if (fillHoles) {
+    workflow['3f'] = {
+      class_type: 'FillHoles',
+      inputs: {
+        mesh: latestMesh,
+        max_perimeter: 0.03,
+        weld_epsilon_rel: 1e-5,
+        max_vertices: 16,
+        fill_chains: false
+      }
+    }
+    latestMesh = ['3f', 0]
+  }
+
+  workflow['4'] = {
+    class_type: 'DecimateMesh',
+    inputs: {
+      mesh: latestMesh,
+      target_face_count: targetFaceCount,
+      placement_mode: 'midpoint'
+    }
+  }
+  latestMesh = ['4', 0]
+
+  if (smoothNormals) {
+    workflow['5'] = {
+      class_type: 'MeshSmoothNormals',
+      inputs: {
+        mesh: latestMesh,
+        crease_angle: 180.0
+      }
+    }
+    latestMesh = ['5', 0]
+  }
+
+  const labelK = Math.max(1, Math.round(targetFaceCount / 1000))
+  workflow['6'] = {
+    class_type: 'SaveGLB',
+    inputs: {
+      mesh: latestMesh,
+      filename_prefix: `PromptRig3D_LOD_${labelK}k`
+    }
+  }
+
+  return workflow
+}
+
+export async function getComfyAvailableNodes(comfyuiUrl: string): Promise<Set<string>> {
+  const base = normalizeBaseUrl(comfyuiUrl)
+  const res = await comfyFetch(`${base}/object_info`, { timeoutMs: 8000 })
+  if (!res.ok) {
+    throw new Error(`Could not query ComfyUI nodes (${res.status}). Is ComfyUI running?`)
+  }
+  const json = (await res.json()) as Record<string, unknown>
+  return new Set(Object.keys(json))
+}
+
+export interface ComfyNodeCapabilities {
+  hasMia: boolean
+  hasUniRig: boolean
+  hasHyMotion: boolean
+}
+
+export function detectComfyNodeCapabilities(availableNodes: Set<string> | null): ComfyNodeCapabilities {
+  if (!availableNodes || availableNodes.size === 0) {
+    return { hasMia: false, hasUniRig: false, hasHyMotion: false }
+  }
+  const hasMia =
+    availableNodes.has('MIAAutoRig') &&
+    availableNodes.has('MIALoadModel') &&
+    availableNodes.has('UniRigLoadMesh') &&
+    availableNodes.has('UniRigPreviewRiggedMesh')
+  const hasUniRig =
+    availableNodes.has('UniRigAutoRig') &&
+    availableNodes.has('UniRigLoadModel') &&
+    availableNodes.has('UniRigLoadMesh') &&
+    availableNodes.has('UniRigPreviewRiggedMesh')
+  const hasHyMotion = [...availableNodes].some((name) => /^HYMotion|^HyMotion/i.test(name))
+  return { hasMia, hasUniRig, hasHyMotion }
+}
+
+export interface AutoRigWorkflowOptions {
+  mode?: 'mia' | 'unirig' | 'unirig_humanoid'
+  skeletonTemplate?: 'mixamo' | 'articulationxl'
+  targetFaceCount?: number
+  noFingers?: boolean
+  useNormal?: boolean
+  resetToRest?: boolean
+  characterType?: 'humanoid' | 'quadruped' | 'auto'
+}
+
+export function buildAutoRigWorkflow(
+  glbFilename: string,
+  options?: AutoRigWorkflowOptions,
+  availableNodes?: Set<string>
+): Record<string, unknown> {
+  const mode = options?.mode ?? (options?.characterType === 'quadruped' ? 'unirig' : 'mia')
+  const noFingers = options?.noFingers !== false
+  const useNormal = options?.useNormal !== false
+  const resetToRest = Boolean(options?.resetToRest)
+  const skeletonTemplate =
+    options?.skeletonTemplate ?? (mode === 'unirig_humanoid' ? 'mixamo' : 'articulationxl')
+  const targetFaceCount = options?.targetFaceCount ?? 120000
+
+  const hasFullMia =
+    !availableNodes ||
+    (availableNodes.has('MIAAutoRig') &&
+      availableNodes.has('MIALoadModel') &&
+      availableNodes.has('UniRigLoadMesh') &&
+      availableNodes.has('UniRigPreviewRiggedMesh'))
+  const hasFullUniRig =
+    !availableNodes ||
+    (availableNodes.has('UniRigAutoRig') &&
+      availableNodes.has('UniRigLoadModel') &&
+      availableNodes.has('UniRigLoadMesh') &&
+      availableNodes.has('UniRigPreviewRiggedMesh'))
+
+  if (availableNodes && mode === 'mia' && !hasFullMia) {
+    throw new Error(
+      'MIA rigging nodes are not loaded in ComfyUI yet. Open Settings → install "Auto-Rigging (UniRig + MIA)", then click Restart ComfyUI. (Tip: You can also export .GLB for free Mixamo rigging right now!)'
+    )
+  }
+  if (availableNodes && mode !== 'mia' && !hasFullUniRig) {
+    throw new Error(
+      'UniRig rigging nodes are not loaded in ComfyUI yet. Open Settings → install "Auto-Rigging (UniRig + MIA)", then click Restart ComfyUI. (Tip: You can also export .GLB for free Mixamo rigging right now!)'
+    )
+  }
+
+  // Real ComfyUI-UniRig MIA pipeline (verified against nodes/mia_auto_rig.py & workflows/mia_humanoid.json)
+  if (mode === 'mia' && hasFullMia) {
+    return {
+      '1': {
+        class_type: 'UniRigLoadMesh',
+        inputs: {
+          source_folder: 'input',
+          file_path: glbFilename
+        }
+      },
+      '2': {
+        class_type: 'MIALoadModel',
+        inputs: {
+          precision: 'auto',
+          attn_backend: 'auto'
+        }
+      },
+      '3': {
+        class_type: 'MIAAutoRig',
+        inputs: {
+          trimesh: ['1', 0],
+          model: ['2', 0],
+          fbx_name: `PromptRig3D_MIA_${Date.now()}`,
+          no_fingers: noFingers,
+          use_normal: useNormal,
+          reset_to_rest: resetToRest
+        }
+      },
+      '4': {
+        class_type: 'UniRigPreviewRiggedMesh',
+        inputs: {
+          fbx_output_path: ['3', 0]
+        }
+      }
+    }
+  }
+
+  // Real ComfyUI-UniRig general-purpose pipeline (verified against nodes/auto_rig.py & workflows/unirig_bird.json)
+  // Supports bulky humanoids ('mixamo') and any creature/quadruped/monster ('articulationxl').
+  return {
+    '1': {
+      class_type: 'UniRigLoadMesh',
+      inputs: {
+        source_folder: 'input',
+        file_path: glbFilename
+      }
+    },
+    '2': {
+      class_type: 'UniRigLoadModel',
+      inputs: {
+        precision: 'auto',
+        attn_backend: 'auto'
+      }
+    },
+    '3': {
+      class_type: 'UniRigAutoRig',
+      inputs: {
+        trimesh: ['1', 0],
+        model: ['2', 0],
+        skeleton_template: skeletonTemplate,
+        fbx_name:
+          mode === 'unirig_humanoid'
+            ? `PromptRig3D_UniRig_Mixamo_${Date.now()}`
+            : `PromptRig3D_UniRig_${Date.now()}`,
+        target_face_count: targetFaceCount,
+        debug: false
+      }
+    },
+    '4': {
+      class_type: 'UniRigPreviewRiggedMesh',
+      inputs: {
+        fbx_output_path: ['3', 0]
+      }
+    }
+  }
+}
+
+export interface HyMotionAvailableModels {
+  ditModels: string[]
+  clipModels: string[]
+  llmModels: string[]
+}
+
+export async function getComfyHyMotionModels(comfyuiUrl: string): Promise<HyMotionAvailableModels> {
+  const base = normalizeBaseUrl(comfyuiUrl)
+  const extractCombo = (json: unknown, nodeName: string, inputName: string): string[] => {
+    const node = (json as Record<string, { input?: { required?: Record<string, unknown[]> } }> | null)?.[nodeName]
+    const spec = node?.input?.required?.[inputName]
+    return Array.isArray(spec) && Array.isArray(spec[0])
+      ? spec[0].filter((x): x is string => typeof x === 'string' && x !== 'none')
+      : []
+  }
+
+  const [ditRes, encRes] = await Promise.all([
+    comfyFetch(`${base}/object_info/HYMotionDiTLoader`, { timeoutMs: 5000 }).catch(() => null),
+    comfyFetch(`${base}/object_info/HYMotionTextEncoderLoader`, { timeoutMs: 5000 }).catch(() => null)
+  ])
+
+  const ditJson = ditRes?.ok ? await ditRes.json().catch(() => null) : null
+  const encJson = encRes?.ok ? await encRes.json().catch(() => null) : null
+
+  return {
+    ditModels: extractCombo(ditJson, 'HYMotionDiTLoader', 'model_name'),
+    clipModels: extractCombo(encJson, 'HYMotionTextEncoderLoader', 'clip_name'),
+    llmModels: extractCombo(encJson, 'HYMotionTextEncoderLoader', 'llm_name')
+  }
+}
+
+export interface MotionWorkflowOptions {
+  ditModel?: string
+  clipName?: string
+  llmName?: string
+  durationSeconds?: number
+  fps?: number
+  seed?: number
+  inPlace?: boolean
+  targetPoseType?: 'A-Pose' | 'T-Pose'
+}
+
+/**
+ * Exact ComfyUI-HyMotion 5-node retargeting workflow (verified against nodes_modular.py):
+ * HYMotionDiTLoader -> HYMotionTextEncoderLoader -> HYMotionTextEncode -> HYMotionSampler -> HYMotionRetargetFBX
+ */
+export function buildMotionWorkflow(
+  riggedFilename: string,
+  motionPrompt: string,
+  options?: MotionWorkflowOptions,
+  availableNodes?: Set<string>
+): Record<string, unknown> {
+  const durationSeconds = Math.max(1, Math.min(12, options?.durationSeconds ?? 4))
+  const fps = options?.fps ?? 30
+  const seed = options?.seed ?? Math.floor(Math.random() * 1_000_000_000)
+  const ditModel = options?.ditModel ?? 'HY-Motion-1.0-Lite'
+  const clipName = options?.clipName ?? 'clip-vit-large-patch14.safetensors'
+  const llmName = options?.llmName ?? 'Qwen3-8B_fp8.safetensors'
+  const inPlace = options?.inPlace !== false
+  // Use 'T-Pose' (smart_arm_align=False) because retarget_animation's position-based
+  // vector-space solver handles both A-Pose and T-Pose skeletons natively; enabling
+  // smart_arm_align rotates rest_rotation without updating joint positions and double-rotates arms.
+  const targetPoseType = options?.targetPoseType ?? 'T-Pose'
+
+  if (
+    availableNodes &&
+    (!availableNodes.has('HYMotionDiTLoader') ||
+      !availableNodes.has('HYMotionTextEncoderLoader') ||
+      !availableNodes.has('HYMotionTextEncode') ||
+      !availableNodes.has('HYMotionSampler') ||
+      !availableNodes.has('HYMotionRetargetFBX'))
+  ) {
+    throw new Error(
+      'HY-Motion nodes are not fully loaded in ComfyUI yet. Open Settings → install "Text → Animation (HY-Motion 1.0 Lite)", then click Restart ComfyUI.'
+    )
+  }
+
+  return {
+    '1': {
+      class_type: 'HYMotionDiTLoader',
+      inputs: {
+        model_name: ditModel,
+        device: 'cuda'
+      }
+    },
+    '2': {
+      class_type: 'HYMotionTextEncoderLoader',
+      inputs: {
+        clip_name: clipName,
+        llm_name: llmName,
+        device: 'cuda'
+      }
+    },
+    '3': {
+      class_type: 'HYMotionTextEncode',
+      inputs: {
+        text_encoder: ['2', 0],
+        text: motionPrompt.trim() || 'Idle breathing animation, subtle arm movement'
+      }
+    },
+    '4': {
+      class_type: 'HYMotionSampler',
+      inputs: {
+        dit_model: ['1', 0],
+        text_embeds: ['3', 0],
+        duration: durationSeconds,
+        seed,
+        cfg_scale: 5.0,
+        num_samples: 1,
+        validation_steps: 30,
+        sampler_method: 'dopri5'
+      }
+    },
+    '5': {
+      class_type: 'HYMotionRetargetFBX',
+      inputs: {
+        motion_data: ['4', 0],
+        target_fbx: riggedFilename,
+        output_dir: 'hymotion_retarget',
+        filename_prefix: 'PromptRig3D_Anim',
+        neutral_fingers: true,
+        unique_names: true,
+        in_place: inPlace,
+        fps,
+        target_pose_type: targetPoseType
+      }
+    }
+  }
 }

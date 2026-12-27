@@ -89,11 +89,12 @@ export function exportGroupToQuadObjString(rootGroup: THREE.Object3D): string {
     const edgeToTris = new Map<string, number[]>()
 
     const getCorner = (tIdx: number) => (indexAttr ? indexAttr.getX(tIdx) : tIdx)
+    const flipWinding = obj.matrixWorld.determinant() < 0
 
     for (let t = 0; t < triCount; t++) {
       const i0 = getCorner(t * 3)
-      const i1 = getCorner(t * 3 + 1)
-      const i2 = getCorner(t * 3 + 2)
+      const i1 = getCorner(t * 3 + (flipWinding ? 2 : 1))
+      const i2 = getCorner(t * 3 + (flipWinding ? 1 : 2))
       const w0 = origToWelded[i0]
       const w1 = origToWelded[i1]
       const w2 = origToWelded[i2]
@@ -158,6 +159,41 @@ export function exportGroupToQuadObjString(rootGroup: THREE.Object3D): string {
       const origA1 = tA.vt[(idxInA + 1) % 3]
       const origA2 = tA.vt[(idxInA + 2) % 3]
       const origOppB = tB.vt[idxInB]
+
+      // Do not merge across UV seams
+      if (uvAttr) {
+        const findOrigInB = (weldedIdx: number): number => {
+          const pos = tB.v.indexOf(weldedIdx)
+          return pos >= 0 ? tB.vt[pos] : -1
+        }
+        const origB1 = findOrigInB(a1)
+        const origB2 = findOrigInB(a2)
+        if (origB1 < 0 || origB2 < 0) continue
+        const uvClose = (uIdx1: number, uIdx2: number) =>
+          Math.abs(uvAttr.getX(uIdx1) - uvAttr.getX(uIdx2)) <= 1e-5 &&
+          Math.abs(uvAttr.getY(uIdx1) - uvAttr.getY(uIdx2)) <= 1e-5
+        if (!uvClose(origA1, origB1) || !uvClose(origA2, origB2)) continue
+      }
+
+      // Check convexity of quad (a0 -> a1 -> oppB -> a2) against tA.normal
+      const corners = [weldedVerts[a0], weldedVerts[a1], weldedVerts[oppB], weldedVerts[a2]]
+      let convex = true
+      const edgeA = new THREE.Vector3()
+      const edgeB = new THREE.Vector3()
+      const crossN = new THREE.Vector3()
+      for (let c = 0; c < 4; c++) {
+        const pPrev = corners[c]
+        const pCurr = corners[(c + 1) % 4]
+        const pNext = corners[(c + 2) % 4]
+        edgeA.subVectors(pCurr, pPrev)
+        edgeB.subVectors(pNext, pCurr)
+        crossN.crossVectors(edgeA, edgeB)
+        if (crossN.dot(tA.normal) <= 1e-8) {
+          convex = false
+          break
+        }
+      }
+      if (!convex) continue
 
       // Quad order around perimeter: a0 -> a1 -> oppB -> a2
       tA.paired = true

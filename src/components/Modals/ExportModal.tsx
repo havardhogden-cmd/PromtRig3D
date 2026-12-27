@@ -11,7 +11,7 @@ export const ExportModal: React.FC = () => {
   const nodes = useEditorStore((s) => s.nodes)
   const rootIds = useEditorStore((s) => s.rootIds)
   const selectedIds = useEditorStore((s) => s.selectedIds)
-  const addChatMessage = useEditorStore((s) => s.addChatMessage)
+  const showToast = useEditorStore((s) => s.showToast)
   const activeProjectFolder = useEditorStore((s) => s.activeProjectFolder)
   const lang = useEditorStore((s) => s.settings.language)
 
@@ -52,10 +52,10 @@ export const ExportModal: React.FC = () => {
         if (res.error) {
           setError(res.error)
         } else if (!res.canceled) {
-          addChatMessage({
-            role: 'system',
-            content: `Exported model to: ${res.filePath}`
-          })
+          showToast(
+            t(lang, `Exported model to: ${res.filePath}`, `Eksporterte modell til: ${res.filePath}`),
+            'success'
+          )
           setOpen(false)
         }
       } else {
@@ -100,14 +100,21 @@ export const ExportModal: React.FC = () => {
             <div className="grid grid-cols-3 gap-2">
               <button
                 onClick={() => setFormat('glb')}
-                className={`py-2 px-2.5 rounded border text-left transition ${
+                className={`py-2 px-2.5 rounded border text-left transition relative ${
                   format === 'glb'
                     ? 'bg-sky-600/25 border-sky-500 text-sky-200'
                     : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <div className="font-semibold">.GLB</div>
-                <div className="text-[10px] text-slate-400">Binary glTF</div>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold">.GLB</span>
+                  <span className="text-[8px] font-semibold px-1 py-0.5 rounded bg-emerald-600/30 border border-emerald-500/50 text-emerald-300">
+                    {t(lang, 'Best', 'Anbefalt')}
+                  </span>
+                </div>
+                <div className="text-[9px] text-slate-400 mt-0.5">
+                  Blender / Unity / Godot · PBR
+                </div>
               </button>
               <button
                 onClick={() => setFormat('fbx')}
@@ -118,7 +125,9 @@ export const ExportModal: React.FC = () => {
                 }`}
               >
                 <div className="font-semibold">.FBX</div>
-                <div className="text-[10px] text-slate-400">Blender / Unity</div>
+                <div className="text-[9px] text-slate-400 mt-0.5">
+                  {t(lang, 'ASCII (Geometry only)', 'ASCII (Kun geometri)')}
+                </div>
               </button>
               <button
                 onClick={() => setFormat('obj')}
@@ -128,10 +137,30 @@ export const ExportModal: React.FC = () => {
                     : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <div className="font-semibold">.OBJ (Quads)</div>
-                <div className="text-[10px] text-slate-400">Blender (Quads)</div>
+                <div className="font-semibold">.OBJ</div>
+                <div className="text-[9px] text-slate-400 mt-0.5">
+                  {t(lang, 'Geometry + UVs', 'Geometri + UV')}
+                </div>
               </button>
             </div>
+            {format === 'fbx' && (
+              <div className="p-2 rounded bg-amber-950/40 border border-amber-700/60 text-amber-200 text-[10px] leading-relaxed">
+                {t(
+                  lang,
+                  'Note: ASCII FBX 7.4 does not embed PBR textures and is not supported by Blender’s built-in FBX importer. Use .GLB for Blender, Unreal, Godot, and full PBR textures.',
+                  'Merk: ASCII FBX 7.4 inkluderer ikke PBR-teksturer og støttes ikke av Blenders innebygde FBX-importør. Bruk .GLB for Blender, Unreal, Godot og fulle PBR-teksturer.'
+                )}
+              </div>
+            )}
+            {format === 'obj' && (
+              <div className="p-2 rounded bg-slate-950/70 border border-slate-700/70 text-slate-300 text-[10px] leading-relaxed">
+                {t(
+                  lang,
+                  'Exports geometry and UV coordinates (merges coplanar triangle pairs into quads). PBR texture images are not included — use .GLB for full materials.',
+                  'Eksporterer geometri og UV-koordinater (slår sammen koplanare triangelpar til quads). PBR-teksturbilder følger ikke med — bruk .GLB for fulle materialer.'
+                )}
+              </div>
+            )}
           </div>
 
           <div className="space-y-2.5 bg-slate-950/60 p-3 rounded-lg border border-slate-800">

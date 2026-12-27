@@ -98,25 +98,6 @@ group.add(strip);
 
 return group;`
 
-export const QUICK_PROMPTS = [
-  {
-    label: 'Sci-fi weapon crate',
-    prompt: 'Create a detailed sci-fi weapon crate with an angled lid, carrying handles, and a glowing energy cell on the side.'
-  },
-  {
-    label: 'Low-poly pine tree',
-    prompt: 'Create a stylized low-poly pine tree with flat shading, a trunk, and 4 tiers of branches.'
-  },
-  {
-    label: 'Medieval barrel with iron bands',
-    prompt: 'Create a wooden medieval barrel with metal bands around it and a small tap.'
-  },
-  {
-    label: 'Sci-fi power generator',
-    prompt: 'Create an industrial sci-fi power generator with a cylindrical core, cooling fins, and a glowing plasma ring.'
-  }
-]
-
 export const PRIMITIVE_LABELS: Record<PrimitiveType, string> = {
   box: 'Box',
   cylinder: 'Cylinder',

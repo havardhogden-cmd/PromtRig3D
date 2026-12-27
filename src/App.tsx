@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react'
+import { X } from 'lucide-react'
 import { TopToolbar } from './components/Toolbar/TopToolbar'
 import { PipelineBar } from './components/Toolbar/PipelineBar'
 import { AIChatPanel } from './components/Chat/AIChatPanel'
@@ -22,9 +23,13 @@ export const App: React.FC = () => {
   const undo = useEditorStore((s) => s.undo)
   const redo = useEditorStore((s) => s.redo)
   const setMcpStatus = useEditorStore((s) => s.setMcpStatus)
+  const updateSettings = useEditorStore((s) => s.updateSettings)
+  const toast = useEditorStore((s) => s.toast)
+  const clearToast = useEditorStore((s) => s.clearToast)
   const activeProjectId = useEditorStore((s) => s.activeProjectId)
   const pipelineStage = useEditorStore((s) => s.pipelineStage)
   const saveCurrentProject = useEditorStore((s) => s.saveCurrentProject)
+  const triggerCameraCommand = useEditorStore((s) => s.triggerCameraCommand)
 
   // Auto-check engines and silently auto-start managed ComfyUI if installed
   useEffect(() => {
@@ -103,20 +108,38 @@ export const App: React.FC = () => {
           setTransformMode('rotate')
         } else if (key === 'r') {
           setTransformMode('scale')
+        } else if (useEditorStore.getState().pipelineStage !== 'concept_2d') {
+          if (key === 'f') {
+            triggerCameraCommand('focus')
+          } else if (key === '1') {
+            triggerCameraCommand('front')
+          } else if (key === '3') {
+            triggerCameraCommand('side')
+          } else if (key === '7') {
+            triggerCameraCommand('top')
+          }
         }
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [setTransformMode, duplicateSelected, deleteSelected, undo, redo])
+  }, [setTransformMode, duplicateSelected, deleteSelected, undo, redo, saveCurrentProject, triggerCameraCommand])
 
   // Electron IPC bridge for MCP Server & REST API
   useEffect(() => {
     const api = window.promptrig3d
     if (!api) return
 
-    api.getMcpStatus().then(setMcpStatus).catch(() => {})
+    api
+      .getMcpStatus()
+      .then((status) => {
+        setMcpStatus(status)
+        if (useEditorStore.getState().settings.mcpEnabled !== status.running) {
+          updateSettings({ mcpEnabled: status.running, mcpPort: status.port })
+        }
+      })
+      .catch(() => {})
 
     const offScene = api.onMcpGetSceneState((requestId) => {
       const state = useEditorStore.getState()
@@ -186,10 +209,7 @@ export const App: React.FC = () => {
           }
         )
         const base64Data = arrayBufferToBase64(buffer)
-        api.sendMcpExportModelResponse(requestId, {
-          success: true,
-          base64Data
-        } as unknown as { success: boolean; filePath?: string; error?: string })
+        api.sendMcpExportModelResponse(requestId, { success: true, base64Data })
       } catch (err) {
         api.sendMcpExportModelResponse(requestId, {
           success: false,
@@ -204,13 +224,43 @@ export const App: React.FC = () => {
       offTransform()
       offExport()
     }
-  }, [setMcpStatus])
+  }, [setMcpStatus, updateSettings])
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => {
+      clearToast()
+    }, 4500)
+    return () => clearTimeout(timer)
+  }, [toast, clearToast])
+
+  const toastBanner = toast ? (
+    <div
+      className={`fixed bottom-9 right-4 z-[60] max-w-sm rounded-lg border px-3 py-2 text-xs shadow-2xl flex items-start gap-2 backdrop-blur ${
+        toast.type === 'error'
+          ? 'bg-rose-950/95 border-rose-700/80 text-rose-100'
+          : toast.type === 'success'
+          ? 'bg-emerald-950/95 border-emerald-700/80 text-emerald-100'
+          : 'bg-slate-900/95 border-sky-700/80 text-slate-100'
+      }`}
+    >
+      <span className="flex-1 leading-relaxed break-words">{toast.message}</span>
+      <button
+        type="button"
+        onClick={clearToast}
+        className="text-current opacity-70 hover:opacity-100 shrink-0 mt-0.5"
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  ) : null
 
   if (!activeProjectId) {
     return (
       <>
         <ProjectHub />
         <SettingsModal />
+        {toastBanner}
       </>
     )
   }
@@ -238,6 +288,7 @@ export const App: React.FC = () => {
       <StatusBar />
       <SettingsModal />
       <ExportModal />
+      {toastBanner}
     </div>
   )
 }

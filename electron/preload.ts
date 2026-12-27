@@ -29,6 +29,11 @@ const bridgeApi = {
     subfolder: 'concepts' | 'models' | 'exports',
     filename: string
   ) => ipcRenderer.invoke('project:readAsset', folderPath, subfolder, filename),
+  deleteProjectAsset: (
+    folderPath: string,
+    subfolder: 'concepts' | 'models' | 'exports',
+    filename: string
+  ) => ipcRenderer.invoke('project:deleteAsset', folderPath, subfolder, filename),
   listProjectAssets: (folderPath: string) =>
     ipcRenderer.invoke('project:listAssets', folderPath),
 
@@ -84,6 +89,7 @@ const bridgeApi = {
   },
 
   getSystemResources: () => ipcRenderer.invoke('localEngine:getSystemResources'),
+  getGpuVramReport: () => ipcRenderer.invoke('localEngine:getGpuVramReport'),
 
   getLocal3DPacks: () => ipcRenderer.invoke('local3d:getPacks'),
   getLocal3DStorageInfo: () => ipcRenderer.invoke('local3d:getStorageInfo'),

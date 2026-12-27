@@ -1,24 +1,26 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, RefreshCw } from 'lucide-react'
 import { useEditorStore } from '../../store/useEditorStore'
-import { LocalComfyJobType } from '../../types/scene'
+import { AppLanguage, GpuVramReport, LocalComfyJobType } from '../../types/scene'
 import { freeComfyUIMemory } from '../../utils/comfyUIClient'
-import { computeObjectDimensions } from '../../utils/sceneRegistry'
+import { computeObjectDimensions, subscribeSceneRegistry } from '../../utils/sceneRegistry'
+import { formatVramMb } from '../../utils/vramGuard'
 import { t } from '../../utils/i18n'
 
-function formatComfyJobType(t: LocalComfyJobType | null): string {
-  switch (t) {
+function formatComfyJobType(jobType: LocalComfyJobType | null, lang: AppLanguage): string {
+  switch (jobType) {
     case 'comfy-2d':
-      return '2D Image (Z-Image-Turbo)'
+      return t(lang, '2D Image (Z-Image-Turbo)', '2D-bilde (Z-Image-Turbo)')
     case 'comfy-3d':
-      return 'Image → 3D (Trellis 2)'
+      return t(lang, 'Image → 3D (Pixal3D / TRELLIS.2)', 'Bilde → 3D (Pixal3D / TRELLIS.2)')
     case 'comfy-refine':
-      return 'Refine (Hi3D v1.0)'
+      return t(lang, 'Refine (Direct3D-V3 1.1)', 'Forfin (Direct3D-V3 1.1)')
     case 'comfy-rig':
-      return 'Rigging (MIA)'
+      return t(lang, 'Rigging (UniRig / MIA)', 'Rigging (UniRig / MIA)')
     case 'comfy-anim':
-      return 'Animation (HY-Motion)'
+      return t(lang, 'Animation (HY-Motion)', 'Animasjon (HY-Motion)')
     default:
-      return 'Idle'
+      return t(lang, 'Idle', 'Inaktiv')
   }
 }
 
@@ -37,6 +39,8 @@ export const StatusBar: React.FC = () => {
   const [dims, setDims] = useState<[number, number, number]>([0, 0, 0])
   const [vramUsedGb, setVramUsedGb] = useState<number | null>(null)
   const [vramTotalGb, setVramTotalGb] = useState<number | null>(null)
+  const [vramReport, setVramReport] = useState<GpuVramReport | null>(null)
+  const [loadingVramReport, setLoadingVramReport] = useState(false)
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [clearingVram, setClearingVram] = useState(false)
   const popoverRef = useRef<HTMLDivElement | null>(null)
@@ -49,10 +53,15 @@ export const StatusBar: React.FC = () => {
       setDims([0, 0, 0])
       return
     }
-    const timer = requestAnimationFrame(() => {
+    const measure = () => {
       setDims(computeObjectDimensions(primaryId))
-    })
-    return () => cancelAnimationFrame(timer)
+    }
+    const timer = requestAnimationFrame(measure)
+    const unsubscribe = subscribeSceneRegistry(measure)
+    return () => {
+      cancelAnimationFrame(timer)
+      unsubscribe()
+    }
   }, [primaryId, nodes])
 
   const pollVram = useCallback(async () => {
@@ -104,8 +113,27 @@ export const StatusBar: React.FC = () => {
     return () => clearInterval(timer)
   }, [pollVram])
 
+  const fetchVramReport = useCallback(async () => {
+    const api = window.promptrig3d
+    if (!api?.getGpuVramReport) return
+    setLoadingVramReport(true)
+    try {
+      const report = await api.getGpuVramReport()
+      setVramReport(report)
+      if (report.available && report.vramTotalMb > 0) {
+        setVramTotalGb(Number((report.vramTotalMb / 1024).toFixed(1)))
+        setVramUsedGb(Number((report.vramUsedMb / 1024).toFixed(1)))
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      setLoadingVramReport(false)
+    }
+  }, [])
+
   useEffect(() => {
     if (!popoverOpen) return
+    void fetchVramReport()
     const handleOutside = (e: MouseEvent) => {
       if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         setPopoverOpen(false)
@@ -129,6 +157,7 @@ export const StatusBar: React.FC = () => {
       await freeComfyUIMemory(settings.comfyuiUrl)
       setLastLocalComfyJobType(null)
       await pollVram()
+      await fetchVramReport()
     } finally {
       setClearingVram(false)
     }
@@ -151,7 +180,7 @@ export const StatusBar: React.FC = () => {
     modelStatusText = `${t(lang, 'Working', 'Jobber')}: ${activeLocalGpuJob.label}`
     dotClass = 'bg-sky-400 animate-pulse shadow-[0_0_6px_#38bdf8]'
   } else if (lastLocalComfyJobType) {
-    modelStatusText = `ComfyUI: ${formatComfyJobType(lastLocalComfyJobType)}`
+    modelStatusText = `ComfyUI: ${formatComfyJobType(lastLocalComfyJobType, lang)}`
     dotClass = isHighVram ? 'bg-amber-400 shadow-[0_0_6px_#fbbf24]' : 'bg-amber-400'
   } else if (isHighVram) {
     dotClass = 'bg-orange-400 shadow-[0_0_6px_#fb923c]'
@@ -189,7 +218,7 @@ export const StatusBar: React.FC = () => {
                 ? 'border-orange-700/60 bg-orange-950/30 text-orange-200'
                 : 'border-slate-800 bg-slate-900/70 hover:border-slate-700 text-slate-300'
             }`}
-            title="Click for local GPU VRAM details and cleanup"
+            title={t(lang, 'Click for local GPU VRAM details and cleanup', 'Klikk for GPU/VRAM-detaljer og opprydding')}
           >
             <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
             <span className="truncate max-w-[290px]">
@@ -198,14 +227,46 @@ export const StatusBar: React.FC = () => {
           </button>
 
           {popoverOpen && (
-            <div className="absolute right-0 bottom-full mb-1.5 w-72 z-50 bg-slate-950 border border-slate-700 rounded-lg shadow-2xl p-2.5 space-y-2 text-[11px]">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                <span className="font-semibold text-slate-200">Local GPU / VRAM Status</span>
-                <span className="font-mono text-[10px] text-slate-300">
-                  {vramText}
-                  {vramPercent !== null ? ` (${vramPercent}%)` : ''}
-                </span>
+            <div className="absolute right-0 bottom-full mb-1.5 w-80 z-50 bg-slate-950 border border-slate-700 rounded-lg shadow-2xl p-2.5 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
+                <span className="font-semibold text-slate-200">{t(lang, 'Local GPU / VRAM Status', 'Lokal GPU / VRAM-status')}</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[10px] text-slate-300">
+                    {vramText}
+                    {vramPercent !== null ? ` (${vramPercent}%)` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchVramReport()}
+                    disabled={loadingVramReport}
+                    title={t(lang, 'Refresh GPU app usage', 'Oppdater GPU-bruk per program')}
+                    className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 disabled:opacity-40 transition"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loadingVramReport ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
               </div>
+
+              {vramPercent !== null && (
+                <div className="space-y-1">
+                  <div className="h-1.5 bg-slate-800 rounded overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        isHighVram ? 'bg-orange-400' : 'bg-sky-400'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(2, vramPercent))}%` }}
+                    />
+                  </div>
+                  {vramReport?.available && (
+                    <div className="flex items-center justify-between text-[9px] font-mono text-slate-400">
+                      <span>{t(lang, 'Free:', 'Ledig:')} {formatVramMb(vramReport.vramFreeMb)}</span>
+                      {vramReport.comfyUsedMb > 0 && (
+                        <span className="text-sky-300">ComfyUI: {formatVramMb(vramReport.comfyUsedMb)}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-0.5">
                 <div className="text-[10px] font-medium text-slate-400">
@@ -214,9 +275,46 @@ export const StatusBar: React.FC = () => {
                 <div className="text-[10px] text-slate-200 bg-slate-900/80 px-2 py-1 rounded">
                   {activeLocalGpuJob
                     ? `${t(lang, 'Running now', 'Kjører nå')}: ${activeLocalGpuJob.label}`
-                    : `${t(lang, 'Last loaded', 'Sist lastet')}: ${formatComfyJobType(lastLocalComfyJobType)}`}
+                    : `${t(lang, 'Last loaded', 'Sist lastet')}: ${formatComfyJobType(lastLocalComfyJobType, lang)}`}
                 </div>
               </div>
+
+              {vramReport?.available && (() => {
+                const userApps = vramReport.processes.filter((p) => p.category === 'user_app').slice(0, 5)
+                if (userApps.length === 0) return null
+                return (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-400">
+                      <span>{t(lang, 'Other apps using VRAM:', 'Andre programmer som bruker VRAM:')}</span>
+                      <span className="font-mono text-[9px] text-amber-300">
+                        {formatVramMb(vramReport.externalAppsUsedMb)}
+                      </span>
+                    </div>
+                    <div className="rounded bg-slate-900/70 border border-slate-800/80 p-1.5 space-y-1 max-h-28 overflow-y-auto">
+                      {userApps.map((app) => (
+                        <div key={`${app.category}_${app.name}`} className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="truncate text-slate-200">{app.name}</span>
+                          <span className="font-mono text-[9px] text-slate-400 shrink-0 tabular-nums">
+                            {formatVramMb(app.vramMb)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {vramReport.externalAppsUsedMb >= 400 && (
+                      <div className="flex items-start gap-1.5 rounded bg-amber-950/35 border border-amber-800/60 px-2 py-1 text-[9px] text-amber-200 leading-snug">
+                        <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5 text-amber-400" />
+                        <span>
+                          {t(
+                            lang,
+                            `Close ${userApps.slice(0, 2).map((a) => a.name).join(', ')} if you hit out-of-memory errors.`,
+                            `Lukk ${userApps.slice(0, 2).map((a) => a.name).join(', ')} hvis du får VRAM-feil/krasj.`
+                          )}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
 
               <button
                 type="button"
@@ -235,7 +333,7 @@ export const StatusBar: React.FC = () => {
         <button
           onClick={() => setSettingsModalOpen(true)}
           className="flex items-center gap-1.5 hover:text-slate-200 transition"
-          title="Open Local Studio Settings & MCP Server"
+          title={t(lang, 'Open Local Studio Settings & MCP Server', 'Åpne innstillinger og MCP-server')}
         >
           <span
             className={`w-2 h-2 rounded-full ${

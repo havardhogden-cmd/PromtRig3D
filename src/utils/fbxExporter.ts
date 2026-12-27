@@ -49,6 +49,13 @@ export function exportGroupToFbxString(root: THREE.Object3D): string {
       }
 
       const posAttr = geom.attributes.position
+      if (!posAttr || posAttr.count < 3) {
+        geom.dispose()
+        for (const child of obj.children) {
+          collect(child, parentModelId)
+        }
+        return
+      }
       const normAttr = geom.attributes.normal
       const uvAttr = geom.attributes.uv
       const indexAttr = geom.index
@@ -86,12 +93,26 @@ export function exportGroupToFbxString(root: THREE.Object3D): string {
         }
       }
 
-      const stdMat =
-        obj.material instanceof THREE.MeshStandardMaterial
-          ? obj.material
-          : new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.5 })
+      const rawMat = Array.isArray(obj.material) ? obj.material[0] : obj.material
+      const stdMat = rawMat instanceof THREE.MeshStandardMaterial ? rawMat : null
+      const diffuseColor = stdMat
+        ? stdMat.color
+        : rawMat && 'color' in rawMat && (rawMat as THREE.MeshBasicMaterial).color instanceof THREE.Color
+          ? (rawMat as THREE.MeshBasicMaterial).color
+          : new THREE.Color('#64748b')
+      const roughnessVal = stdMat ? stdMat.roughness : 0.5
 
-      const euler = new THREE.Euler().setFromQuaternion(obj.quaternion, 'XYZ')
+      const pos = new THREE.Vector3()
+      const quat = new THREE.Quaternion()
+      const scl = new THREE.Vector3()
+      if (parentModelId === 0) {
+        obj.matrixWorld.decompose(pos, quat, scl)
+      } else {
+        pos.copy(obj.position)
+        quat.copy(obj.quaternion)
+        scl.copy(obj.scale)
+      }
+      const euler = new THREE.Euler().setFromQuaternion(quat, 'XYZ')
 
       const modelId = allocId()
       meshes.push({
@@ -101,19 +122,19 @@ export function exportGroupToFbxString(root: THREE.Object3D): string {
         parentModelId,
         name: sanitizeFbxName(obj.name || `Mesh_${meshes.length + 1}`),
         matName: sanitizeFbxName(`${obj.name || 'Mat'}_Material`),
-        position: [obj.position.x, obj.position.y, obj.position.z],
+        position: [pos.x, pos.y, pos.z],
         rotationDeg: [
           euler.x * RAD_TO_DEG,
           euler.y * RAD_TO_DEG,
           euler.z * RAD_TO_DEG
         ],
-        scale: [obj.scale.x, obj.scale.y, obj.scale.z],
+        scale: [scl.x, scl.y, scl.z],
         vertices,
         polygonVertexIndex,
         normals,
         uvs,
-        diffuse: [stdMat.color.r, stdMat.color.g, stdMat.color.b],
-        shininess: Math.max(2, Math.round((1 - stdMat.roughness) * 64))
+        diffuse: [diffuseColor.r, diffuseColor.g, diffuseColor.b],
+        shininess: Math.max(2, Math.round((1 - roughnessVal) * 64))
       })
 
       geom.dispose()
@@ -193,6 +214,15 @@ export function exportGroupToFbxString(root: THREE.Object3D): string {
     lines.push(`\t\t\t\ta: ${m.uvs.map(fmt).join(',')}`)
     lines.push('\t\t\t}')
     lines.push('\t\t}')
+    lines.push('\t\tLayerElementMaterial: 0 {')
+    lines.push('\t\t\tVersion: 101')
+    lines.push('\t\t\tName: ""')
+    lines.push('\t\t\tMappingInformationType: "AllSame"')
+    lines.push('\t\t\tReferenceInformationType: "IndexToDirect"')
+    lines.push('\t\t\tMaterials: *1 {')
+    lines.push('\t\t\t\ta: 0')
+    lines.push('\t\t\t}')
+    lines.push('\t\t}')
     lines.push('\t\tLayer: 0 {')
     lines.push('\t\t\tVersion: 100')
     lines.push('\t\t\tLayerElement:  {')
@@ -201,6 +231,10 @@ export function exportGroupToFbxString(root: THREE.Object3D): string {
     lines.push('\t\t\t}')
     lines.push('\t\t\tLayerElement:  {')
     lines.push('\t\t\t\tType: "LayerElementUV"')
+    lines.push('\t\t\t\tTypedIndex: 0')
+    lines.push('\t\t\t}')
+    lines.push('\t\t\tLayerElement:  {')
+    lines.push('\t\t\t\tType: "LayerElementMaterial"')
     lines.push('\t\t\t\tTypedIndex: 0')
     lines.push('\t\t\t}')
     lines.push('\t\t}')

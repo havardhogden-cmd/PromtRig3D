@@ -25,6 +25,8 @@ import {
 } from '../../utils/comfyUIClient'
 import { refreshAvailableModelsAndEngines } from '../../utils/modelDiscovery'
 import { StepGuideCard } from '../Toolbar/StepGuideCard'
+import { VramWarningModal } from '../Modals/VramWarningModal'
+import { evaluateVramPreFlight, VramPreFlightResult } from '../../utils/vramGuard'
 import { t } from '../../utils/i18n'
 
 interface ConceptChatMsg {
@@ -34,12 +36,58 @@ interface ConceptChatMsg {
   mode?: 'new' | 'edit'
 }
 
-const NEW_QUICK_PROMPTS = [
-  '1980s muscular military action hero, olive tactical vest, ammo belt, combat boots, serious face',
-  'Weathered medieval knight in scratched steel plate armor, chainmail, leather straps',
-  'Post-apocalyptic survivor wearing worn denim jeans, field jacket, backpack, boots',
-  'Heavy weathered medieval wooden treasure chest with rusted iron bands, 3/4 view'
-]
+import { GameAssetGoal } from '../../types/scene'
+
+const GOAL_QUICK_PROMPTS: Record<GameAssetGoal, Array<{ labelEn: string; labelNo: string; prompt: string }>> = {
+  character: [
+    {
+      labelEn: 'Tactical Hero',
+      labelNo: 'Taktisk helt',
+      prompt: 'muscular tactical action hero, olive vest, utility belt, cargo pants, combat boots, serious face, flat studio light'
+    },
+    {
+      labelEn: 'Medieval Knight',
+      labelNo: 'Ridder',
+      prompt: 'weathered medieval knight in steel plate armor, chainmail, leather straps, boots, front view, flat studio light'
+    }
+  ],
+  hero_character: [
+    {
+      labelEn: 'Sci-Fi Commander',
+      labelNo: 'Sci-Fi kommandør',
+      prompt: 'detailed AAA sci-fi space commander in worn titanium armor, helmet with visor, tactical straps, front view, even lighting'
+    },
+    {
+      labelEn: 'Dark Fantasy Boss',
+      labelNo: 'Fantasy-boss',
+      prompt: 'imposing armored dark fantasy warlord, engraved dark steel plate, tattered dark cloak, gauntlets, flat neutral light'
+    }
+  ],
+  weapon_prop: [
+    {
+      labelEn: 'Treasure Chest',
+      labelNo: 'Skattekiste',
+      prompt: 'heavy weathered medieval wooden treasure chest with rusted iron bands and padlock, isolated single prop, flat lighting'
+    },
+    {
+      labelEn: 'Fantasy Sword',
+      labelNo: 'Fantasysverd',
+      prompt: 'ornate forged steel broadsword with leather wrapped grip and weathered bronze crossguard, straight upright, flat studio light'
+    }
+  ],
+  creature: [
+    {
+      labelEn: 'Armored Monster',
+      labelNo: 'Pansret monster',
+      prompt: 'realistic dark fantasy beast creature, thick armored hide, claws, horns, athletic stance, isolated, even diffused light'
+    },
+    {
+      labelEn: 'Forest Troll',
+      labelNo: 'Skogstroll',
+      prompt: 'realistic moss-covered forest troll warrior, rough stone skin, leather loincloth, muscular build, front view, flat light'
+    }
+  ]
+}
 
 const EDIT_QUICK_CHIPS = [
   'gritty worn tactical military vest and ammo belt',
@@ -52,6 +100,8 @@ export const Concept2DPanel: React.FC = () => {
   const referenceImage = useEditorStore((s) => s.referenceImage)
   const pushConcept2DImage = useEditorStore((s) => s.pushConcept2DImage)
   const setPipelineStage = useEditorStore((s) => s.setPipelineStage)
+  const assetGoal = useEditorStore((s) => s.assetGoal)
+  const setAssetGoal = useEditorStore((s) => s.setAssetGoal)
   const settings = useEditorStore((s) => s.settings)
   const lang = settings.language
   const setSettingsModalOpen = useEditorStore((s) => s.setSettingsModalOpen)
@@ -59,6 +109,8 @@ export const Concept2DPanel: React.FC = () => {
   const setActiveLocalGpuJob = useEditorStore((s) => s.setActiveLocalGpuJob)
   const setLastLocalComfyJobType = useEditorStore((s) => s.setLastLocalComfyJobType)
   const activeProjectFolder = useEditorStore((s) => s.activeProjectFolder)
+  const activeProjectId = useEditorStore((s) => s.activeProjectId)
+  const settingsModalOpen = useEditorStore((s) => s.settingsModalOpen)
   const saveCurrentProject = useEditorStore((s) => s.saveCurrentProject)
 
   const [messages, setMessages] = useState<ConceptChatMsg[]>([
@@ -70,7 +122,7 @@ export const Concept2DPanel: React.FC = () => {
   ])
   const [prompt, setPrompt] = useState('')
   const [imageStyle, setImageStyle] = useState<Concept2DStyle>('realistic')
-  const [imagePose, setImagePose] = useState<Concept2DPose>('t-pose')
+  const [imagePose, setImagePose] = useState<Concept2DPose>('a-pose')
   const [basePromptMemory, setBasePromptMemory] = useState('')
   const [editMode, setEditMode] = useState(false)
   const [editStrength, setEditStrength] = useState(0.8)
@@ -85,8 +137,15 @@ export const Concept2DPanel: React.FC = () => {
   const [isBiRefNetInstalled, setIsBiRefNetInstalled] = useState<boolean>(false)
   const [isEngineRunning, setIsEngineRunning] = useState(false)
   const [currentPromptId, setCurrentPromptId] = useState<string | null>(null)
+  const [vramWarning, setVramWarning] = useState<{
+    jobLabel: string
+    result: VramPreFlightResult
+    isChecking: boolean
+    action: () => void
+  } | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
+  const isStartingRef = useRef(false)
   const chatEndRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -107,8 +166,25 @@ export const Concept2DPanel: React.FC = () => {
   }
 
   useEffect(() => {
-    void checkPackStatus()
-  }, [settings.comfyuiUrl])
+    if (!settingsModalOpen) {
+      void checkPackStatus()
+    }
+  }, [settings.comfyuiUrl, settingsModalOpen])
+
+  useEffect(() => {
+    setBasePromptMemory('')
+    setEditMode(false)
+    setErrorText(null)
+    setPrompt('')
+    setStatusText('')
+    setVramWarning(null)
+  }, [activeProjectId])
+
+  useEffect(() => {
+    if (!referenceImage) {
+      setEditMode(false)
+    }
+  }, [referenceImage])
 
   const saveImageToProjectFolder = async (dataUrl: string, filename: string) => {
     const api = window.promptrig3d
@@ -173,21 +249,54 @@ export const Concept2DPanel: React.FC = () => {
     return canvas.toDataURL('image/png')
   }
 
-  const handleSend = async (customText?: string) => {
+  const handleSend = async (customText?: string, skipVramCheck = false) => {
     const cleanPrompt = (customText ?? prompt).trim()
     if (!cleanPrompt) {
       setErrorText(
         isEditingMode
-          ? 'Describe the change you want to make to the current image.'
-          : 'Describe the 3D object or character you want to create.'
+          ? t(lang, 'Describe the change you want to make to the current image.', 'Beskriv endringen du vil gjøre på nåværende bilde.')
+          : t(lang, 'Describe the 3D object or character you want to create.', 'Beskriv 3D-objektet eller karakteren du vil lage.')
       )
       return
     }
+    if (isStartingRef.current || isGenerating || isRemovingBg) return
     if (activeLocalGpuJob) {
-      setErrorText(`GPU is busy with "${activeLocalGpuJob.label}". Wait or cancel it first.`)
+      setErrorText(
+        t(
+          lang,
+          `GPU is busy with "${activeLocalGpuJob.label}". Wait or cancel it first.`,
+          `GPU er opptatt med "${activeLocalGpuJob.label}". Vent eller avbryt først.`
+        )
+      )
       return
     }
+    // Lock immediately so a double-click / Enter+click during the async VRAM pre-flight
+    // cannot start a second job (which caused "Cannot start a new local job..." errors).
+    isStartingRef.current = true
+    if (!skipVramCheck && window.promptrig3d?.getGpuVramReport) {
+      try {
+        const report = await window.promptrig3d.getGpuVramReport()
+        const evalRes = evaluateVramPreFlight(report, 'comfy-2d')
+        if (evalRes.status !== 'ok') {
+          isStartingRef.current = false
+          setVramWarning({
+            jobLabel: isEditingMode ? '2D Edit (Z-Image-Turbo)' : '2D Concept (Z-Image-Turbo)',
+            result: evalRes,
+            isChecking: false,
+            action: () => {
+              setPrompt('')
+              void handleSend(cleanPrompt, true)
+            }
+          })
+          return
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
 
+    let lockedGpu = false
+    const startedProjectId = activeProjectId
     const mode: 'new' | 'edit' = isEditingMode ? 'edit' : 'new'
     setMessages((prev) => [
       ...prev,
@@ -208,6 +317,7 @@ export const Concept2DPanel: React.FC = () => {
       if (api?.startLocal3DEngine && !isEngineRunning) {
         setStatusText(t(lang, 'Starting local ComfyUI engine...', 'Starter lokal ComfyUI-motor...'))
         const startRes = await api.startLocal3DEngine({ comfyuiUrl: settings.comfyuiUrl })
+        if (abort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
         if (!startRes.success) {
           throw new Error(startRes.error || 'Could not start local ComfyUI engine.')
         }
@@ -221,15 +331,21 @@ export const Concept2DPanel: React.FC = () => {
         comfyuiUrl: settings.comfyuiUrl,
         onStatus: (txt) => setStatusText(txt)
       })
+      if (abort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
 
       setActiveLocalGpuJob({
         source: 'comfy-2d',
         label: mode === 'edit' ? '2D Edit (Z-Image-Turbo)' : '2D Concept (Z-Image-Turbo)',
         startedAt: Date.now()
       })
+      lockedGpu = true
 
-      const parsedSeed = seed.trim() ? Number(seed.trim()) : undefined
+      const rawSeed = seed.trim()
+      const parsedSeedNum = rawSeed ? Number(rawSeed) : NaN
+      const sanitizedSeed =
+        Number.isFinite(parsedSeedNum) && parsedSeedNum >= 0 ? Math.floor(parsedSeedNum) : undefined
       let workflow: Record<string, unknown>
+      let nextBasePromptMemory = cleanPrompt
 
       if (mode === 'edit' && referenceImage) {
         // Keep the original character description so Z-Image-Turbo doesn't forget what it's editing,
@@ -239,7 +355,7 @@ export const Concept2DPanel: React.FC = () => {
           ? basePromptMemory.replace(/\b(strict\s+|clean\s+|relaxed\s+)?(t[\s-]?pose|a[\s-]?pose)\b/gi, '').trim()
           : basePromptMemory
         const combinedPrompt = cleanedBase ? `${cleanedBase}, ${cleanPrompt}` : cleanPrompt
-        setBasePromptMemory(combinedPrompt)
+        nextBasePromptMemory = combinedPrompt
         const flatGray = await compositeOntoNeutralGray(referenceImage)
         const uploaded = await uploadImageToComfyUI(
           settings.comfyuiUrl,
@@ -252,12 +368,11 @@ export const Concept2DPanel: React.FC = () => {
           steps,
           style: imageStyle,
           pose: imagePose,
-          seed: Number.isFinite(parsedSeed) ? parsedSeed : undefined
+          seed: sanitizedSeed
         })
       } else {
-        setBasePromptMemory(cleanPrompt)
         workflow = buildZImageWorkflow(cleanPrompt, {
-          seed: Number.isFinite(parsedSeed) ? parsedSeed : undefined,
+          seed: sanitizedSeed,
           steps,
           style: imageStyle,
           pose: imagePose
@@ -297,8 +412,15 @@ export const Concept2DPanel: React.FC = () => {
         reader.readAsDataURL(blob)
       })
 
+      if (useEditorStore.getState().activeProjectId !== startedProjectId) {
+        setStatusText('')
+        return
+      }
+
       const ts = Date.now()
-      void saveImageToProjectFolder(dataUrl, `concept_${ts}_raw.png`)
+      const rawName = `concept_${ts}_raw.png`
+      const cutoutName = `concept_${ts}_cutout.png`
+      void saveImageToProjectFolder(dataUrl, rawName)
 
       setStatusText(
         isBiRefNetInstalled
@@ -323,17 +445,24 @@ export const Concept2DPanel: React.FC = () => {
         const cutout = isBiRefNetInstalled
           ? await runBiRefNetCutout(dataUrl, abort.signal)
           : await removeBackgroundLocally(dataUrl, 38)
+        if (useEditorStore.getState().activeProjectId !== startedProjectId) {
+          return
+        }
         // Push only the final cutout into the Versions strip (raw is still saved in concepts/)
-        pushConcept2DImage(cutout)
-        void saveImageToProjectFolder(cutout, `concept_${ts}_cutout.png`)
+        pushConcept2DImage(cutout, [cutoutName, rawName])
+        void saveImageToProjectFolder(cutout, cutoutName)
         if (!isBiRefNetInstalled) {
           finalNote += ' (Tip: install BiRefNet in Settings for pro AI cutouts.)'
         }
-      } catch {
-        pushConcept2DImage(dataUrl)
+      } catch (cutErr) {
+        if ((cutErr as Error)?.name === 'AbortError') {
+          throw cutErr
+        }
+        pushConcept2DImage(dataUrl, [rawName])
         finalNote = 'Image saved. Click Remove BG if you want to cut out the background.'
       }
 
+      setBasePromptMemory(nextBasePromptMemory)
       saveCurrentProject()
       setLastLocalComfyJobType('comfy-2d')
       setMessages((prev) => [
@@ -348,10 +477,13 @@ export const Concept2DPanel: React.FC = () => {
         setErrorText(err instanceof Error ? err.message : String(err))
       }
     } finally {
+      isStartingRef.current = false
       setIsGenerating(false)
       setCurrentPromptId(null)
       abortRef.current = null
-      setActiveLocalGpuJob(null)
+      if (lockedGpu) {
+        setActiveLocalGpuJob(null)
+      }
     }
   }
 
@@ -362,16 +494,81 @@ export const Concept2DPanel: React.FC = () => {
     }
   }
 
-  const handleRemoveBg = async () => {
-    if (!referenceImage || isRemovingBg) return
+  const handleRemoveBg = async (skipVramCheck = false) => {
+    if (!referenceImage || isRemovingBg || isGenerating || isStartingRef.current) return
+    if (isBiRefNetInstalled && activeLocalGpuJob) {
+      setErrorText(
+        t(
+          lang,
+          `GPU is busy with "${activeLocalGpuJob.label}". Wait or cancel it first.`,
+          `GPU er opptatt med "${activeLocalGpuJob.label}". Vent eller avbryt først.`
+        )
+      )
+      return
+    }
+    isStartingRef.current = true
+    if (isBiRefNetInstalled && !skipVramCheck && window.promptrig3d?.getGpuVramReport) {
+      try {
+        const report = await window.promptrig3d.getGpuVramReport()
+        const evalRes = evaluateVramPreFlight(report, 'comfy-2d')
+        if (evalRes.status !== 'ok') {
+          isStartingRef.current = false
+          setVramWarning({
+            jobLabel: 'BiRefNet Cutout',
+            result: evalRes,
+            isChecking: false,
+            action: () => void handleRemoveBg(true)
+          })
+          return
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+    const startedProjectId = activeProjectId
     setIsRemovingBg(true)
     setErrorText(null)
+    let lockedGpu = false
+    const abort = new AbortController()
+    abortRef.current = abort
     try {
-      const cutout = isBiRefNetInstalled
-        ? await runBiRefNetCutout(referenceImage)
-        : await removeBackgroundLocally(referenceImage, 38)
-      pushConcept2DImage(cutout)
-      void saveImageToProjectFolder(cutout, `concept_${Date.now()}_cutout.png`)
+      let cutout: string
+      if (isBiRefNetInstalled) {
+        const api = window.promptrig3d
+        if (api?.startLocal3DEngine && !isEngineRunning) {
+          setStatusText(t(lang, 'Starting local ComfyUI engine...', 'Starter lokal ComfyUI-motor...'))
+          const startRes = await api.startLocal3DEngine({ comfyuiUrl: settings.comfyuiUrl })
+          if (abort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+          if (!startRes.success) {
+            throw new Error(startRes.error || t(lang, 'Could not start local ComfyUI engine.', 'Kunne ikke starte lokal ComfyUI-motor.'))
+          }
+          setIsEngineRunning(true)
+          void refreshAvailableModelsAndEngines()
+        }
+        await prepareVRAMForLocalJob({
+          jobType: 'comfy-2d',
+          comfyuiUrl: settings.comfyuiUrl,
+          onStatus: (txt) => setStatusText(txt)
+        })
+        if (abort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+        setActiveLocalGpuJob({
+          source: 'comfy-2d',
+          label: 'BiRefNet Cutout',
+          startedAt: Date.now()
+        })
+        lockedGpu = true
+        setStatusText(t(lang, 'Running BiRefNet AI background removal...', 'Kjører BiRefNet AI-bakgrunnsfjerning...'))
+        cutout = await runBiRefNetCutout(referenceImage, abort.signal)
+      } else {
+        setStatusText(t(lang, 'Removing background...', 'Fjerner bakgrunn...'))
+        cutout = await removeBackgroundLocally(referenceImage, 38)
+      }
+      if (useEditorStore.getState().activeProjectId !== startedProjectId) {
+        return
+      }
+      const cutoutName = `concept_${Date.now()}_cutout.png`
+      pushConcept2DImage(cutout, [cutoutName])
+      void saveImageToProjectFolder(cutout, cutoutName)
       saveCurrentProject()
       setMessages((prev) => [
         ...prev,
@@ -379,33 +576,89 @@ export const Concept2DPanel: React.FC = () => {
           id: `bg_${Date.now()}`,
           role: 'assistant',
           text: isBiRefNetInstalled
-            ? 'Cleaned the background with BiRefNet AI!'
-            : 'Ran basic background removal. Install BiRefNet AI (0.44 GB) in Settings for clean armor & shadow cutouts.'
+            ? t(lang, 'Cleaned the background with BiRefNet AI!', 'Fjernet bakgrunnen med BiRefNet AI!')
+            : t(
+                lang,
+                'Ran basic background removal. Install BiRefNet AI (0.44 GB) in Settings for clean armor & shadow cutouts.',
+                'Kjørte enkel bakgrunnsfjerning. Installer BiRefNet AI (0,44 GB) i Innstillinger for rene rustnings- og skyggeutklipp.'
+              )
         }
       ])
     } catch (err) {
-      setErrorText(err instanceof Error ? err.message : String(err))
+      if ((err as Error)?.name === 'AbortError') {
+        setStatusText('Cancelled.')
+      } else {
+        setErrorText(err instanceof Error ? err.message : String(err))
+      }
     } finally {
+      isStartingRef.current = false
+      abortRef.current = null
+      if (lockedGpu) {
+        setActiveLocalGpuJob(null)
+      }
+      setStatusText('')
       setIsRemovingBg(false)
+    }
+  }
+
+  const handleSelectGoal = (goal: GameAssetGoal) => {
+    setAssetGoal(goal)
+    if (goal === 'character' || goal === 'hero_character') {
+      setImagePose('a-pose')
+      setImageStyle('realistic')
+    } else if (goal === 'weapon_prop') {
+      setImagePose('free')
+      setImageStyle('realistic')
+    } else if (goal === 'creature') {
+      setImagePose('free')
+      setImageStyle('dark')
     }
   }
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden p-3 gap-2.5">
-      <div className="shrink-0">
+      <div className="shrink-0 space-y-2">
         <StepGuideCard
           step={1}
           title={t(lang, '2D Concept Chat', '2D Konsept-chat')}
           description={t(
             lang,
-            'Import your own 2D image, or optionally install Z-Image-Turbo to generate and edit images locally. Versions are saved in the bottom strip.',
-            'Importer et eget 2D-bilde, eller installer valgfrie Z-Image-Turbo for å generere/redigere lokalt. Versjoner lagres i stripen nederst.'
+            'Pick what you are making below, then import an image or generate one with Z-Image-Turbo. A-Pose gives the cleanest 3D arms & rigging!',
+            'Velg hva du skal lage under, og importer et bilde eller lag et med Z-Image-Turbo. A-Pose gir renest 3D-armer og enklest rigging!'
           )}
           statusLabel={referenceImage ? t(lang, 'Image ready', 'Bilde klart') : t(lang, 'Start here', 'Start her')}
           ready={Boolean(referenceImage)}
           nextLabel={t(lang, 'Next: Generate 3D Mesh', 'Neste: Lag 3D-modell')}
           onNext={() => setPipelineStage('mesh_3d')}
         />
+
+        {/* Beginner 1-click "What are you making?" selector */}
+        <div className="space-y-1">
+          <div className="text-[10px] font-semibold text-slate-400">
+            {t(lang, 'What are you making?', 'Hva lager du?')}
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {([
+              { id: 'character', labelEn: 'Character', labelNo: 'Karakter' },
+              { id: 'hero_character', labelEn: 'Hero/Boss', labelNo: 'Helt/Boss' },
+              { id: 'weapon_prop', labelEn: 'Prop/Item', labelNo: 'Våpen/Ting' },
+              { id: 'creature', labelEn: 'Creature', labelNo: 'Skapning' }
+            ] as Array<{ id: GameAssetGoal; labelEn: string; labelNo: string }>).map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => handleSelectGoal(g.id)}
+                className={`py-1 px-1 rounded text-[9px] font-semibold border transition ${
+                  assetGoal === g.id
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {t(lang, g.labelEn, g.labelNo)}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Scrollable 2D AI chat log */}
@@ -436,7 +689,7 @@ export const Concept2DPanel: React.FC = () => {
           </div>
         ))}
 
-        {isGenerating && (
+        {(isGenerating || isRemovingBg) && (
           <div className="flex items-center gap-2 rounded-lg bg-sky-950/50 border border-sky-800/60 px-2.5 py-2 text-[10px] text-sky-200">
             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
             <span className="truncate">{statusText || 'Working on GPU...'}</span>
@@ -503,7 +756,7 @@ export const Concept2DPanel: React.FC = () => {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={isRemovingBg}
+              disabled={isRemovingBg || isGenerating || Boolean(activeLocalGpuJob)}
               onClick={() => void handleRemoveBg()}
               className="py-1.5 px-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] font-medium flex items-center justify-center gap-1 disabled:opacity-50"
             >
@@ -558,16 +811,34 @@ export const Concept2DPanel: React.FC = () => {
         )}
 
         <div className="flex flex-wrap gap-1">
-          {(isEditingMode ? EDIT_QUICK_CHIPS : NEW_QUICK_PROMPTS).map((q) => (
-            <button
-              key={q}
-              type="button"
-              onClick={() => setPrompt(q)}
-              className="text-[9px] px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 transition truncate max-w-full"
-            >
-              {q}
-            </button>
-          ))}
+          {isEditingMode
+            ? EDIT_QUICK_CHIPS.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => setPrompt(q)}
+                  className="text-[9px] px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 transition truncate max-w-full"
+                >
+                  {q}
+                </button>
+              ))
+            : (GOAL_QUICK_PROMPTS[assetGoal] ?? GOAL_QUICK_PROMPTS.character).map((item) => (
+                <button
+                  key={item.labelEn}
+                  type="button"
+                  onClick={() => setPrompt(item.prompt)}
+                  className="text-[9px] px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-sky-300 hover:text-sky-200 transition"
+                >
+                  + {t(lang, item.labelEn, item.labelNo)}
+                </button>
+              ))}
+        </div>
+        <div className="text-[9px] text-slate-500 bg-slate-950/60 border border-slate-800/80 rounded px-2 py-1 leading-snug">
+          {t(
+            lang,
+            'Best 3D tip: Full body visible, flat neutral lighting, and A-pose arms away from torso.',
+            'Beste 3D-tips: Hele figuren synlig, jevnt lys (ikke harde skygger), og A-pose med armene ut fra kroppen.'
+          )}
         </div>
 
         {/* Collapsible Advanced */}
@@ -692,12 +963,12 @@ export const Concept2DPanel: React.FC = () => {
                     'Installer valgfrie Z-Image-Turbo i Innstillinger for å bruke chat, eller importer bilde →'
                   )
                 : isEditingMode
-                ? 'I only understand English — describe edit (e.g. "red cloak, gold visor")...'
-                : 'I only understand English — describe a new 2D concept image...'
+                ? t(lang, 'I only understand English — describe edit (e.g. "red cloak, gold visor")...', 'Kun engelsk — beskriv endring (f.eks. "red cloak, gold visor")...')
+                : t(lang, 'I only understand English — describe a new 2D concept image...', 'Kun engelsk — beskriv et nytt 2D-konseptbilde...')
             }
             className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500 resize-none disabled:opacity-50"
           />
-          {isGenerating ? (
+          {isGenerating || isRemovingBg ? (
             <button
               type="button"
               onClick={() => void handleCancel()}
@@ -708,7 +979,7 @@ export const Concept2DPanel: React.FC = () => {
           ) : (
             <button
               type="button"
-              disabled={isPackInstalled !== true}
+              disabled={isPackInstalled !== true || Boolean(activeLocalGpuJob)}
               onClick={() => void handleSend()}
               className="px-3 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center justify-center shrink-0 transition"
               title={
@@ -724,6 +995,33 @@ export const Concept2DPanel: React.FC = () => {
           )}
         </div>
       </div>
+      {vramWarning && (
+        <VramWarningModal
+          lang={lang}
+          jobLabel={vramWarning.jobLabel}
+          result={vramWarning.result}
+          isChecking={vramWarning.isChecking}
+          onRecheck={() => {
+            if (!window.promptrig3d?.getGpuVramReport) return
+            setVramWarning((prev) => (prev ? { ...prev, isChecking: true } : null))
+            void window.promptrig3d
+              .getGpuVramReport()
+              .then((report) => {
+                const next = evaluateVramPreFlight(report, 'comfy-2d')
+                setVramWarning((prev) => (prev ? { ...prev, result: next, isChecking: false } : null))
+              })
+              .catch(() => {
+                setVramWarning((prev) => (prev ? { ...prev, isChecking: false } : null))
+              })
+          }}
+          onCancel={() => setVramWarning(null)}
+          onProceed={() => {
+            const fn = vramWarning.action
+            setVramWarning(null)
+            fn()
+          }}
+        />
+      )}
     </div>
   )
 }

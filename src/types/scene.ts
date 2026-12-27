@@ -1,5 +1,13 @@
 export type TransformMode = 'translate' | 'rotate' | 'scale'
 
+export type ViewportShadingMode = 'pbr' | 'clay' | 'albedo' | 'normal' | 'wireframe'
+
+export type CameraPresetCommand = 'focus' | 'front' | 'back' | 'side' | 'top' | 'reset'
+
+export type OrbitNavigationMode = 'standard' | 'blender'
+
+export type GameAssetGoal = 'character' | 'hero_character' | 'weapon_prop' | 'creature'
+
 export type PrimitiveType = 'box' | 'cylinder' | 'sphere' | 'cone' | 'torus'
 
 export type CSGOperation = 'union' | 'subtract' | 'intersect'
@@ -10,15 +18,9 @@ export type SettingsTabType = 'local3d'
 
 export type PipelineStage = 'concept_2d' | 'mesh_3d' | 'texture_topo' | 'rigging' | 'animation'
 
-export type Mesh3DTrack = 'parametric' | 'local_img23d'
-
-export type Local3DEnginePref = 'auto' | 'comfyui' | 'effigy'
-
 export type EngineConnectionState = 'unknown' | 'online' | 'offline'
 
 export type Hi3DResolution = '512' | '1024'
-
-export type Hi3DWeightDtype = 'fp16' | 'fp8'
 
 export type AppLanguage = 'en' | 'no'
 
@@ -87,6 +89,10 @@ export interface SceneNodeData {
   serializedGeometry?: Record<string, unknown>
   /** In-memory BufferGeometry cache ID for large imported GLB meshes */
   externalGeometryId?: string
+  /** In-memory live rigged THREE.Group (SkinnedMesh + Skeleton + AnimationClips) */
+  riggedSceneId?: string
+  boneCount?: number
+  animationClips?: Array<{ name: string; duration: number }>
 }
 
 export interface AIBlueprint {
@@ -119,19 +125,10 @@ export interface ChatMessage {
   aiResponse?: AIModelResponse
 }
 
-export interface ChatSession {
-  id: string
-  title: string
-  updatedAt: number
-  messages: ChatMessage[]
-}
-
-export interface ProviderQuotaInfo {
-  text: string
-  remainingPercent: number | null
-  isEstimated?: boolean
-  loading?: boolean
-  error?: string
+export interface AppToast {
+  id: number
+  type: 'info' | 'success' | 'error'
+  message: string
 }
 
 export interface AISettings {
@@ -140,10 +137,8 @@ export interface AISettings {
   stylePreset: AIStylePreset
   meshDensity: MeshDensityPreset
   comfyuiUrl: string
-  effigyUrl: string
-  preferredLocal3DEngine: Local3DEnginePref
   hi3dResolution: Hi3DResolution
-  hi3dWeightDtype: Hi3DWeightDtype
+  orbitNavigation?: OrbitNavigationMode
   mcpEnabled: boolean
   mcpPort: number
 }
@@ -172,23 +167,6 @@ export interface ExportOptions {
   format: 'glb' | 'fbx' | 'obj'
 }
 
-export interface LocalEngineStatus {
-  running: boolean
-  installed: boolean
-  endpoint: string
-  models: string[]
-  binaryPath?: string
-}
-
-export interface LocalEngineProgress {
-  type: 'engine' | 'pull' | 'profile'
-  modelTag?: string
-  status: string
-  percent?: number
-  completed?: number
-  total?: number
-}
-
 export interface SystemResourcesInfo {
   ramTotalGb: number
   ramUsedGb: number
@@ -201,18 +179,6 @@ export interface SystemResourcesInfo {
   diskFreeGb: number | null
 }
 
-export interface LoadedLocalModel {
-  name: string
-  sizeGb: number
-  sizeVramGb: number
-}
-
-export interface LocalModelStorageInfo {
-  path: string
-  usedGb: number
-  isCustom: boolean
-}
-
 export type Local3DPackId =
   | 'comfyui-core'
   | 'img2d-zimage'
@@ -220,7 +186,6 @@ export type Local3DPackId =
   | 'mesh-trellis2'
   | 'mesh-pixal3d'
   | 'refiner-direct3dv3'
-  | 'refiner-hi3d'
   | 'rig-mia'
   | 'anim-hymotion'
 
@@ -287,6 +252,29 @@ export interface ActiveLocalGpuJob {
   startedAt: number
 }
 
+export type GpuProcessCategory = 'comfyui' | 'self' | 'system' | 'user_app'
+
+export interface GpuProcessVramEntry {
+  name: string
+  processName: string
+  pids: number[]
+  vramMb: number
+  category: GpuProcessCategory
+  windowTitle?: string
+}
+
+export interface GpuVramReport {
+  available: boolean
+  gpuName: string | null
+  vramTotalMb: number
+  vramUsedMb: number
+  vramFreeMb: number
+  externalAppsUsedMb: number
+  comfyUsedMb: number
+  selfUsedMb: number
+  processes: GpuProcessVramEntry[]
+}
+
 export interface PromptRig3DAPI {
   openExternal: (url: string) => Promise<void>
   saveProject: (jsonContent: string, defaultName?: string) => Promise<{ canceled: boolean; filePath?: string }>
@@ -316,6 +304,11 @@ export interface PromptRig3DAPI {
     subfolder: 'concepts' | 'models' | 'exports',
     filename: string
   ) => Promise<{ success: boolean; data?: ArrayBuffer; error?: string }>
+  deleteProjectAsset: (
+    folderPath: string,
+    subfolder: 'concepts' | 'models' | 'exports',
+    filename: string
+  ) => Promise<{ success: boolean; error?: string }>
   listProjectAssets: (
     folderPath: string
   ) => Promise<{ concepts: string[]; models: string[]; exports: string[] }>
@@ -346,8 +339,9 @@ export interface PromptRig3DAPI {
       payload: { outputPath: string; pivotBottomCenter?: boolean; selectedOnly?: boolean }
     ) => void
   ) => () => void
-  sendMcpExportModelResponse: (requestId: string, result: { success: boolean; filePath?: string; error?: string }) => void
+  sendMcpExportModelResponse: (requestId: string, result: { success: boolean; base64Data?: string; error?: string }) => void
   getSystemResources: () => Promise<SystemResourcesInfo>
+  getGpuVramReport: () => Promise<GpuVramReport>
   getLocal3DPacks: () => Promise<Local3DPackDefinition[]>
   getLocal3DStorageInfo: () => Promise<Local3DStorageInfo>
   openLocal3DFolder: () => Promise<{ success: boolean; error?: string }>

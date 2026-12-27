@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { MeshDensityPreset, SceneNodeData } from '../types/scene'
-import { getRegisteredObject } from './sceneRegistry'
+import { computeObjectBoundingBox, getRegisteredObject } from './sceneRegistry'
 
 export interface MeshValidationReport {
   status: 'ok' | 'warning'
@@ -138,5 +138,158 @@ export function validateGeneratedMesh(
     maxTriangles: budget.maxTriangles,
     minY,
     issues
+  }
+}
+
+export interface GameReadinessReport {
+  triangleCount: number
+  vertexCount: number
+  meshCount: number
+  hasUVs: boolean
+  hasNormals: boolean
+  hasTangents: boolean
+  pbrMaps: {
+    albedo: boolean
+    normal: boolean
+    roughness: boolean
+    metalness: boolean
+    ao: boolean
+  }
+  dimensionsCm: [number, number, number]
+  minY: number
+  isGrounded: boolean
+  polyTier: 'mobile' | 'game' | 'hero' | 'high'
+}
+
+export function inspectGameReadiness(
+  rootIds: string[],
+  nodes: Record<string, SceneNodeData>
+): GameReadinessReport {
+  let triangleCount = 0
+  let vertexCount = 0
+  let meshCount = 0
+  let meshesWithUV = 0
+  let meshesWithNormal = 0
+  let meshesWithTangent = 0
+  let albedo = false
+  let normal = false
+  let roughness = false
+  let metalness = false
+  let ao = false
+
+  const worldBox = new THREE.Box3()
+  let hasMeshes = false
+
+  const isVisibleSubtree = (node: SceneNodeData): boolean => {
+    let curr: SceneNodeData | undefined = node
+    const seen = new Set<string>()
+    while (curr) {
+      if (!curr.visible) return false
+      if (seen.has(curr.id)) break
+      seen.add(curr.id)
+      curr = curr.parentId ? nodes[curr.parentId] : undefined
+    }
+    return true
+  }
+
+  const reachableIds = new Set<string>()
+  const collectReachable = (id: string) => {
+    if (reachableIds.has(id)) return
+    const n = nodes[id]
+    if (!n || !isVisibleSubtree(n)) return
+    reachableIds.add(id)
+    for (const candidate of Object.values(nodes)) {
+      if (candidate.parentId === id) collectReachable(candidate.id)
+    }
+  }
+  for (const rid of rootIds) collectReachable(rid)
+
+  for (const id of reachableIds) {
+    const node = nodes[id]
+    if (node.material?.mapDataUrl) albedo = true
+    if (node.material?.normalMapDataUrl) normal = true
+    if (node.material?.roughnessMapDataUrl) roughness = true
+    if (node.material?.metalnessMapDataUrl) metalness = true
+    if (node.material?.aoMapDataUrl) ao = true
+  }
+
+  const countedMeshes = new Set<THREE.Mesh>()
+  for (const rid of rootIds) {
+    const node = nodes[rid]
+    if (!node || !node.visible) continue
+    const obj = getRegisteredObject(rid)
+    if (!obj) continue
+
+    const objBox = computeObjectBoundingBox(rid)
+    if (objBox && !objBox.isEmpty()) {
+      worldBox.union(objBox)
+      hasMeshes = true
+    }
+
+    const visit = (child: THREE.Object3D) => {
+      if (!child.visible) return
+      if (child instanceof THREE.SkeletonHelper || child.userData?.isViewportHelper) return
+      if (child instanceof THREE.Mesh && child.geometry && !countedMeshes.has(child)) {
+        countedMeshes.add(child)
+        const geom = child.geometry as THREE.BufferGeometry
+        const pos = geom.getAttribute('position')
+        if (pos) {
+          meshCount++
+          vertexCount += pos.count
+          triangleCount += Math.round(geom.index ? geom.index.count / 3 : pos.count / 3)
+          if (geom.getAttribute('uv')) meshesWithUV++
+          if (geom.getAttribute('normal')) meshesWithNormal++
+          if (geom.getAttribute('tangent')) meshesWithTangent++
+
+          const origMats = child.userData?.originalMaterials as THREE.Material[] | undefined
+          const mats = Array.isArray(origMats) && origMats.length > 0
+            ? origMats
+            : Array.isArray(child.material)
+              ? child.material
+              : [child.material]
+          for (const m of mats) {
+            if (m instanceof THREE.MeshStandardMaterial) {
+              if (m.map) albedo = true
+              if (m.normalMap) normal = true
+              if (m.roughnessMap) roughness = true
+              if (m.metalnessMap) metalness = true
+              if (m.aoMap) ao = true
+            }
+          }
+        }
+      }
+      for (const c of child.children) visit(c)
+    }
+    visit(obj)
+  }
+
+  const size = new THREE.Vector3()
+  if (hasMeshes) {
+    worldBox.getSize(size)
+  }
+  const minY = hasMeshes ? Number(worldBox.min.y.toFixed(3)) : 0
+  const isGrounded = hasMeshes ? Math.abs(minY) <= 0.015 : false
+
+  const polyTier: GameReadinessReport['polyTier'] =
+    triangleCount <= 25000
+      ? 'mobile'
+      : triangleCount <= 80000
+      ? 'game'
+      : triangleCount <= 250000
+      ? 'hero'
+      : 'high'
+
+  return {
+    triangleCount,
+    vertexCount,
+    meshCount,
+    hasUVs: meshCount > 0 && meshesWithUV === meshCount,
+    hasNormals: meshCount > 0 && meshesWithNormal === meshCount,
+    hasTangents: meshCount > 0 && meshesWithTangent === meshCount,
+    pbrMaps: { albedo, normal, roughness, metalness, ao },
+    dimensionsCm: [Math.round(size.x * 100), Math.round(size.y * 100), Math.round(size.z * 100)],
+    minY,
+    isGrounded,
+    polyTier
   }
 }

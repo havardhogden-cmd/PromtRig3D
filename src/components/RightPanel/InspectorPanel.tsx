@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Sliders, Palette, Move3d, Ruler } from 'lucide-react'
 import { useEditorStore } from '../../store/useEditorStore'
-import { computeObjectDimensions } from '../../utils/sceneRegistry'
+import { computeObjectDimensions, subscribeSceneRegistry } from '../../utils/sceneRegistry'
 import { t } from '../../utils/i18n'
 
 const RAD_TO_DEG = 180 / Math.PI
@@ -28,12 +28,17 @@ export const InspectorPanel: React.FC = () => {
       setTargetHeightInput('')
       return
     }
-    const timer = requestAnimationFrame(() => {
+    const measure = () => {
       const d = computeObjectDimensions(primaryId)
       setDims(d)
       setTargetHeightInput(String(Math.round(d[1] * 100)))
-    })
-    return () => cancelAnimationFrame(timer)
+    }
+    const timer = requestAnimationFrame(measure)
+    const unsubscribe = subscribeSceneRegistry(measure)
+    return () => {
+      cancelAnimationFrame(timer)
+      unsubscribe()
+    }
   }, [primaryId, nodes])
 
   // If a child mesh is selected, check its parent group for AI parametric sliders
@@ -103,16 +108,39 @@ export const InspectorPanel: React.FC = () => {
           <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-center">
             <div className="bg-slate-900 rounded py-1 border border-slate-800/80">
               <div className="text-slate-500">{t(lang, 'Height', 'Høyde')}</div>
-              <div className="text-sky-300 font-semibold">{Math.round(dims[1] * 100)} cm</div>
+              <div className="text-sky-300 font-semibold">{dims[1].toFixed(2)} m</div>
+              <div className="text-[9px] text-slate-400">{Math.round(dims[1] * 100)} cm</div>
             </div>
             <div className="bg-slate-900 rounded py-1 border border-slate-800/80">
               <div className="text-slate-500">{t(lang, 'Width', 'Bredde')}</div>
-              <div className="text-slate-200">{Math.round(dims[0] * 100)} cm</div>
+              <div className="text-slate-200">{dims[0].toFixed(2)} m</div>
+              <div className="text-[9px] text-slate-400">{Math.round(dims[0] * 100)} cm</div>
             </div>
             <div className="bg-slate-900 rounded py-1 border border-slate-800/80">
               <div className="text-slate-500">{t(lang, 'Depth', 'Dybde')}</div>
-              <div className="text-slate-200">{Math.round(dims[2] * 100)} cm</div>
+              <div className="text-slate-200">{dims[2].toFixed(2)} m</div>
+              <div className="text-[9px] text-slate-400">{Math.round(dims[2] * 100)} cm</div>
             </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            {[
+              { label: t(lang, 'Prop 0.5m', 'Ting 0.5m'), cm: 50 },
+              { label: t(lang, 'Weapon 1.1m', 'Våpen 1.1m'), cm: 110 },
+              { label: t(lang, 'Human 1.8m', 'Menneske 1.8m'), cm: 180 },
+              { label: t(lang, 'Boss 2.2m', 'Boss 2.2m'), cm: 220 },
+              { label: t(lang, 'Giant 2.8m', 'Kjempe 2.8m'), cm: 280 }
+            ].map((p) => (
+              <button
+                key={p.cm}
+                type="button"
+                onClick={() => scaleObjectToHeightCm(node.id, p.cm)}
+                className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-sky-950/70 border border-slate-800 hover:border-sky-600/60 text-[9px] text-slate-300 hover:text-sky-200 transition"
+                title={t(lang, `Scale to ${p.cm} cm (keeps Y=0 grounded)`, `Skaler til ${p.cm} cm (beholder Y=0)`)}
+              >
+                {p.label}
+              </button>
+            ))}
           </div>
 
           <form

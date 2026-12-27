@@ -8,10 +8,11 @@
     "dev": "vite",
     "build": "tsc -b && vite build && npm run build:electron",
     "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --outfile=dist-electron/main.cjs --external:electron && esbuild electron/preload.ts --bundle --platform=node --format=cjs --outfile=dist-electron/preload.cjs --external:electron",
-    "electron:dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && npm run build:electron && electron .\"",
+    "electron:dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && npm run build:electron && electron . --dev\"",
     "electron:start": "npm run build && electron .",
     "dist:win": "npm run build && electron-builder --win",
-    "typecheck": "tsc -b --noEmit"
+    "typecheck": "tsc -b --noEmit",
+    "test": "vitest run"
   },
   "build": {
     "appId": "com.promptrig3d.app",
@@ -21,9 +22,11 @@
     },
     "files": [
       "dist/**/*",
-      "dist-electron/**/*"
+      "dist-electron/**/*",
+      "build/icon.ico"
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "portable",
@@ -54,6 +57,7 @@
     "react-dom": "^19.1.0",
     "three": "^0.176.0",
     "three-bvh-csg": "^0.0.17",
+    "zod": "^4.6.7",
     "zustand": "^5.0.5"
   },
   "devDependencies": {
@@ -69,6 +73,7 @@
     "esbuild": "^0.25.4",
     "tailwindcss": "^4.1.7",
     "typescript": "^5.8.3",
+    "vitest": "^5.1.2",
     "wait-on": "^8.0.3"
   }
 }

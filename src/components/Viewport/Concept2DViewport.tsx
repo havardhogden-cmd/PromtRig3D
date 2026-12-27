@@ -1,41 +1,53 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Eraser, ImagePlus, Loader2, Trash2, Upload } from 'lucide-react'
+import { ArrowRight, Eraser, ImagePlus, Loader2, Trash2, Upload, X } from 'lucide-react'
 import { useEditorStore } from '../../store/useEditorStore'
+import { getConceptImageKey } from '../../utils/projectManager'
 import { removeBackgroundLocally } from '../../utils/imageConceptClient'
 import {
   buildBiRefNetWorkflow,
   downloadComfyOutput,
   pollComfyJob,
+  prepareVRAMForLocalJob,
   queueComfyWorkflow,
   uploadImageToComfyUI
 } from '../../utils/comfyUIClient'
+import { refreshAvailableModelsAndEngines } from '../../utils/modelDiscovery'
 import { t } from '../../utils/i18n'
 
 export const Concept2DViewport: React.FC = () => {
   const referenceImage = useEditorStore((s) => s.referenceImage)
   const setReferenceImage = useEditorStore((s) => s.setReferenceImage)
   const pushConcept2DImage = useEditorStore((s) => s.pushConcept2DImage)
+  const removeConcept2DImage = useEditorStore((s) => s.removeConcept2DImage)
+  const pruneOtherConcept2DImages = useEditorStore((s) => s.pruneOtherConcept2DImages)
   const concept2DHistory = useEditorStore((s) => s.concept2DHistory)
   const setPipelineStage = useEditorStore((s) => s.setPipelineStage)
   const activeProjectFolder = useEditorStore((s) => s.activeProjectFolder)
   const saveCurrentProject = useEditorStore((s) => s.saveCurrentProject)
+  const settingsModalOpen = useEditorStore((s) => s.settingsModalOpen)
+  const activeLocalGpuJob = useEditorStore((s) => s.activeLocalGpuJob)
+  const setActiveLocalGpuJob = useEditorStore((s) => s.setActiveLocalGpuJob)
+  const showToast = useEditorStore((s) => s.showToast)
   const settings = useEditorStore((s) => s.settings)
   const lang = settings.language
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [isRemovingBg, setIsRemovingBg] = useState(false)
   const [hasBiRefNet, setHasBiRefNet] = useState(false)
+  const [engineRunning, setEngineRunning] = useState(false)
 
   useEffect(() => {
+    if (settingsModalOpen) return
     const api = window.promptrig3d
     if (!api?.getLocal3DEngineStatus) return
     void api
       .getLocal3DEngineStatus(settings.comfyuiUrl)
       .then((s) => {
         setHasBiRefNet(s.installedPacks.some((p) => p.id === 'img2d-birefnet'))
+        setEngineRunning(s.running)
       })
       .catch(() => {})
-  }, [settings.comfyuiUrl])
+  }, [settings.comfyuiUrl, settingsModalOpen])
 
   const saveConceptAsset = async (dataUrl: string, filename: string) => {
     const api = window.promptrig3d
@@ -49,15 +61,39 @@ export const Concept2DViewport: React.FC = () => {
     }
   }
 
+  const deleteConceptFilesFromDisk = async (filenames: string[]) => {
+    const api = window.promptrig3d
+    if (!activeProjectFolder || !api?.deleteProjectAsset || filenames.length === 0) return
+    for (const file of filenames) {
+      await api.deleteProjectAsset(activeProjectFolder, 'concepts', file).catch(() => {})
+    }
+  }
+
+  const handleDeleteVersion = (img: string, e: React.MouseEvent) => {
+    e.stopPropagation()
+    const files = removeConcept2DImage(img)
+    void deleteConceptFilesFromDisk(files)
+    saveCurrentProject()
+    showToast(t(lang, 'Removed 2D image version.', 'Fjernet 2D-bildeversjon.'), 'info')
+  }
+
+  const handleKeepOnlyActive = () => {
+    const files = pruneOtherConcept2DImages()
+    void deleteConceptFilesFromDisk(files)
+    saveCurrentProject()
+    showToast(t(lang, 'Removed other 2D versions.', 'Fjernet øvrige 2D-versjoner.'), 'info')
+  }
+
   const handleFile = (file: File) => {
     if (!file.type.startsWith('image/')) return
     const reader = new FileReader()
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         const dataUrl = reader.result
-        pushConcept2DImage(dataUrl)
         const safeExt = file.name.split('.').pop()?.replace(/[^a-z0-9]/gi, '') || 'png'
-        void saveConceptAsset(dataUrl, `imported_${Date.now()}.${safeExt}`)
+        const savedName = `imported_${Date.now()}.${safeExt}`
+        pushConcept2DImage(dataUrl, [savedName])
+        void saveConceptAsset(dataUrl, savedName)
         saveCurrentProject()
       }
     }
@@ -111,24 +147,76 @@ export const Concept2DViewport: React.FC = () => {
 
   const handleRemoveBg = async () => {
     if (!referenceImage || isRemovingBg) return
+    if (hasBiRefNet && activeLocalGpuJob) {
+      showToast(
+        t(
+          lang,
+          `GPU is busy with "${activeLocalGpuJob.label}".`,
+          `GPU er opptatt med "${activeLocalGpuJob.label}".`
+        ),
+        'error'
+      )
+      return
+    }
     setIsRemovingBg(true)
+    let lockedGpu = false
     try {
-      const cutout = hasBiRefNet
-        ? await runBiRefNetCutout(referenceImage)
-        : await removeBackgroundLocally(referenceImage, 38)
-      pushConcept2DImage(cutout)
-      void saveConceptAsset(cutout, `concept_${Date.now()}_cutout.png`)
+      let cutout: string
+      if (hasBiRefNet) {
+        const api = window.promptrig3d
+        if (api?.startLocal3DEngine && !engineRunning) {
+          const startRes = await api.startLocal3DEngine({ comfyuiUrl: settings.comfyuiUrl })
+          if (!startRes.success) {
+            throw new Error(startRes.error || t(lang, 'Could not start ComfyUI.', 'Kunne ikke starte ComfyUI.'))
+          }
+          setEngineRunning(true)
+          void refreshAvailableModelsAndEngines()
+        }
+        await prepareVRAMForLocalJob({
+          jobType: 'comfy-2d',
+          comfyuiUrl: settings.comfyuiUrl
+        })
+        setActiveLocalGpuJob({
+          source: 'comfy-2d',
+          label: 'BiRefNet Cutout',
+          startedAt: Date.now()
+        })
+        lockedGpu = true
+        cutout = await runBiRefNetCutout(referenceImage)
+      } else {
+        cutout = await removeBackgroundLocally(referenceImage, 38)
+      }
+      const cutoutName = `concept_${Date.now()}_cutout.png`
+      pushConcept2DImage(cutout, [cutoutName])
+      void saveConceptAsset(cutout, cutoutName)
       saveCurrentProject()
-    } catch {
+    } catch (err) {
       try {
         const fallback = await removeBackgroundLocally(referenceImage, 38)
-        pushConcept2DImage(fallback)
-        void saveConceptAsset(fallback, `concept_${Date.now()}_cutout.png`)
+        const cutoutName = `concept_${Date.now()}_cutout.png`
+        pushConcept2DImage(fallback, [cutoutName])
+        void saveConceptAsset(fallback, cutoutName)
         saveCurrentProject()
-      } catch {
-        // Ignore
+        showToast(
+          t(
+            lang,
+            `BiRefNet unavailable — used basic cutout instead (${err instanceof Error ? err.message : String(err)})`,
+            `BiRefNet utilgjengelig — brukte enkel utklipp i stedet (${err instanceof Error ? err.message : String(err)})`
+          ),
+          'info'
+        )
+      } catch (fallbackErr) {
+        showToast(
+          `${t(lang, 'Background removal failed:', 'Bakgrunnsfjerning feilet:')} ${
+            fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)
+          }`,
+          'error'
+        )
       }
     } finally {
+      if (lockedGpu) {
+        setActiveLocalGpuJob(null)
+      }
       setIsRemovingBg(false)
     }
   }
@@ -247,27 +335,51 @@ export const Concept2DViewport: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom version history strip when multiple versions exist */}
-      {concept2DHistory.length > 1 && (
+      {/* Bottom version history strip */}
+      {concept2DHistory.length > 0 && (
         <div className="shrink-0 border-t border-slate-800/80 bg-slate-900/70 px-4 py-2 flex items-center gap-2 overflow-x-auto">
           <span className="text-[10px] font-medium text-slate-400 shrink-0 pr-1">
-            {t(lang, 'Versions:', 'Versjoner:')}
+            {t(lang, `Versions (${concept2DHistory.length}):`, `Versjoner (${concept2DHistory.length}):`)}
           </span>
           {concept2DHistory.map((img, i) => (
-            <button
-              key={i}
-              type="button"
-              onClick={() => setReferenceImage(img)}
-              className={`h-12 w-12 shrink-0 rounded-md overflow-hidden border transition bg-[repeating-conic-gradient(#1e293b_0%_25%,#0f172a_0%_50%)] bg-[length:10px_10px] ${
-                referenceImage === img
-                  ? 'border-sky-500 ring-2 ring-sky-500/40'
-                  : 'border-slate-700 hover:border-slate-500'
-              }`}
-              title={`${t(lang, 'Version', 'Versjon')} ${i + 1}`}
+            <div
+              key={`${getConceptImageKey(img)}_${i}`}
+              className="relative group shrink-0 pt-1 pr-1"
             >
-              <img src={img} alt={`Version ${i + 1}`} className="w-full h-full object-contain" />
-            </button>
+              <button
+                type="button"
+                onClick={() => setReferenceImage(img)}
+                className={`h-12 w-12 block rounded-md overflow-hidden border transition bg-[repeating-conic-gradient(#1e293b_0%_25%,#0f172a_0%_50%)] bg-[length:10px_10px] ${
+                  referenceImage === img
+                    ? 'border-sky-500 ring-2 ring-sky-500/40'
+                    : 'border-slate-700 hover:border-slate-500'
+                }`}
+                title={`${t(lang, 'Version', 'Versjon')} ${i + 1}`}
+              >
+                <img src={img} alt={`Version ${i + 1}`} className="w-full h-full object-contain" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => handleDeleteVersion(img, e)}
+                title={t(lang, 'Delete this image', 'Slett dette bildet')}
+                aria-label={t(lang, 'Delete version', 'Slett versjon')}
+                className="absolute top-0 right-0 w-4 h-4 rounded-full bg-slate-900/95 hover:bg-rose-600 border border-slate-600 hover:border-rose-400 text-slate-300 hover:text-white flex items-center justify-center shadow transition opacity-85 group-hover:opacity-100"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </div>
           ))}
+          {concept2DHistory.length > 1 && referenceImage && (
+            <button
+              type="button"
+              onClick={handleKeepOnlyActive}
+              className="ml-auto shrink-0 px-2 py-1 rounded-md bg-slate-800/80 hover:bg-rose-950/80 border border-slate-700 hover:border-rose-700/70 text-[10px] font-medium text-slate-300 hover:text-rose-200 transition flex items-center gap-1"
+              title={t(lang, 'Keep only the selected image and delete the rest', 'Behold kun valgt bilde og slett resten')}
+            >
+              <Trash2 className="w-3 h-3" />
+              {t(lang, 'Clear others', 'Fjern andre')}
+            </button>
+          )}
         </div>
       )}
     </main>

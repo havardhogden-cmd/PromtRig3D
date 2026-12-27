@@ -50,15 +50,6 @@ export function getPackLocalizedText(
           ? 'Skarper opp ansikt, hår, spenner, belter og våpenkanter oppå TRELLIS.2 med innebygde ComfyUI-noder (ingen custom nodes!). Optimalisert INT8 for 12 GB VRAM.'
           : 'Sharpens faces, buckles, hair, straps, and weapon edges on top of TRELLIS.2 using native ComfyUI nodes (zero custom nodes needed). Optimized INT8 weights for 12 GB VRAM.'
       }
-    case 'refiner-hi3d':
-      return {
-        stepLabel: isNo ? 'Steg 2/3' : 'Step 2/3',
-        title: isNo ? 'Hi3D v1.0 Geometri-forfiner' : 'Hi3D v1.0 Geometry Refiner',
-        description: isNo
-          ? 'Skarper opp detaljer på eksisterende mesh i flere pass (Sparc3D). Krever custom nodes som ikke er installert ennå.'
-          : 'Multi-pass Sparc3D refiner that sharpens fine geometry on a base mesh. Pending ComfyUI custom node integration.',
-        statusNote: isNo ? 'Venter på custom nodes (Aero-Ex-ComfyUI-Hi3D)' : 'Pending custom nodes (Aero-Ex-ComfyUI-Hi3D)'
-      }
     case 'mesh-pixal3d':
       return {
         stepLabel: isNo ? 'Steg 2' : 'Step 2',
@@ -70,20 +61,19 @@ export function getPackLocalizedText(
     case 'rig-mia':
       return {
         stepLabel: isNo ? 'Steg 4' : 'Step 4',
-        title: isNo ? 'Auto-Rigging (MIA – Make It Animatable)' : 'Auto-Rigging (MIA – Make It Animatable)',
+        title: isNo ? 'Auto-Rigging (UniRig + MIA · Eksperimentell)' : 'Auto-Rigging (UniRig + MIA · Experimental)',
         description: isNo
-          ? 'Legger automatisk skjelett og skin weights inni en karaktermodell. Ikke testet eller koblet opp ennå.'
-          : 'Automatically adds a skeleton and skin weights inside a character mesh. Not tested or wired yet.',
-        statusNote: isNo ? 'Kommer snart — venter på custom nodes & vekter' : 'Coming soon — pending custom nodes & weights'
+          ? 'Valgfri ComfyUI custom node (ComfyUI-UniRig). Krever Git, install.py-oppsett og omstart av ComfyUI. Tips: Gratis Mixamo-bro fungerer alltid direkte i Steg 4.'
+          : 'Optional ComfyUI custom node (ComfyUI-UniRig). Requires Git, install.py setup, and ComfyUI restart. Tip: Free Mixamo bridge always works directly in Step 4.'
       }
     case 'anim-hymotion':
       return {
         stepLabel: isNo ? 'Steg 5' : 'Step 5',
         title: isNo ? 'Tekst → Animasjon (HY-Motion 1.0 Lite)' : 'Text → Animation (HY-Motion 1.0 Lite)',
         description: isNo
-          ? 'Lager gå-, idle- og angrepsanimasjoner fra enkel engelsk tekst. Ikke testet eller koblet opp ennå.'
-          : 'Generates walk, idle, and attack animations from simple English text. Not tested or wired yet.',
-        statusNote: isNo ? 'Kommer snart — venter på custom nodes & vekter' : 'Coming soon — pending custom nodes & weights'
+          ? 'Lager gå-, stille- og kampanimasjoner fra engelsk tekst med Mixamo/UniRig-retargeting.'
+          : 'Generates walk, idle, and combat animations from English text with Mixamo/UniRig retargeting.',
+        statusNote: isNo ? 'Kommer snart i en senere oppdatering.' : 'Coming soon in a future update.'
       }
   }
 }

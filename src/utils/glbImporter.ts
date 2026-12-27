@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { MaterialProps, SceneNodeData } from '../types/scene'
 import { toPlainBufferGeometry } from './builderHelpers'
 import { extractMaterialProps, generateNodeId } from './builderRunner'
@@ -7,12 +8,168 @@ import { createDefaultMaterial } from './defaultModel'
 
 const externalGeometryCache = new Map<string, THREE.BufferGeometry>()
 
+export interface RiggedSceneEntry {
+  scene: THREE.Group
+  animations: THREE.AnimationClip[]
+  boneCount: number
+}
+
+const riggedSceneCache = new Map<string, RiggedSceneEntry>()
+
+const MATERIAL_TEXTURE_SLOTS = [
+  'map',
+  'roughnessMap',
+  'metalnessMap',
+  'normalMap',
+  'aoMap',
+  'emissiveMap',
+  'bumpMap',
+  'specularMap',
+  'alphaMap'
+] as const
+
+function collectMaterialTextures(mat: THREE.Material, out: Set<THREE.Texture>): void {
+  const rec = mat as unknown as Record<string, unknown>
+  for (const slot of MATERIAL_TEXTURE_SLOTS) {
+    const val = rec[slot]
+    if (val instanceof THREE.Texture) {
+      out.add(val)
+    }
+  }
+}
+
+function disposeTextureAndBitmap(tex: THREE.Texture): void {
+  const img = tex.image as unknown
+  tex.dispose()
+  if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) {
+    try {
+      img.close()
+    } catch {
+      // Already closed
+    }
+  }
+}
+
+function disposeMaterialsOnly(root: THREE.Object3D): void {
+  const materials = new Set<THREE.Material>()
+  const textures = new Set<THREE.Texture>()
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+      for (const m of mats) {
+        if (m) materials.add(m)
+      }
+      const origMats = obj.userData?.originalMaterials
+      if (Array.isArray(origMats)) {
+        for (const m of origMats) {
+          if (m instanceof THREE.Material) materials.add(m)
+        }
+      }
+    }
+  })
+  for (const m of materials) {
+    collectMaterialTextures(m, textures)
+    m.dispose()
+  }
+  for (const t of textures) {
+    disposeTextureAndBitmap(t)
+  }
+}
+
+function disposeObjectTree(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>()
+  const materials = new Set<THREE.Material>()
+  const textures = new Set<THREE.Texture>()
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if (obj.geometry) geometries.add(obj.geometry)
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+      for (const m of mats) {
+        if (m) materials.add(m)
+      }
+      const origMats = obj.userData?.originalMaterials
+      if (Array.isArray(origMats)) {
+        for (const m of origMats) {
+          if (m instanceof THREE.Material) materials.add(m)
+        }
+      }
+    }
+  })
+  for (const g of geometries) g.dispose()
+  for (const m of materials) {
+    collectMaterialTextures(m, textures)
+    m.dispose()
+  }
+  for (const t of textures) disposeTextureAndBitmap(t)
+}
+
+export function registerRiggedScene(id: string, entry: RiggedSceneEntry): void {
+  const prev = riggedSceneCache.get(id)
+  if (prev && prev !== entry) {
+    disposeObjectTree(prev.scene)
+  }
+  riggedSceneCache.set(id, entry)
+}
+
+export function getRiggedScene(id?: string): RiggedSceneEntry | undefined {
+  return id ? riggedSceneCache.get(id) : undefined
+}
+
+export function pruneRiggedScenes(keepIds: Set<string>): number {
+  let disposed = 0
+  for (const [id, entry] of riggedSceneCache.entries()) {
+    if (!keepIds.has(id)) {
+      disposeObjectTree(entry.scene)
+      riggedSceneCache.delete(id)
+      disposed++
+    }
+  }
+  return disposed
+}
+
+export function clearRiggedScenes(): void {
+  for (const entry of riggedSceneCache.values()) {
+    disposeObjectTree(entry.scene)
+  }
+  riggedSceneCache.clear()
+}
+
 export function registerExternalGeometry(id: string, geometry: THREE.BufferGeometry): void {
+  const prev = externalGeometryCache.get(id)
+  if (prev && prev !== geometry) {
+    prev.dispose()
+  }
   externalGeometryCache.set(id, geometry)
 }
 
 export function getExternalGeometry(id?: string): THREE.BufferGeometry | undefined {
   return id ? externalGeometryCache.get(id) : undefined
+}
+
+export function disposeExternalGeometry(id: string): void {
+  const geom = externalGeometryCache.get(id)
+  if (!geom) return
+  geom.dispose()
+  externalGeometryCache.delete(id)
+}
+
+export function pruneExternalGeometries(keepIds: Set<string>): number {
+  let disposed = 0
+  for (const [id, geom] of externalGeometryCache.entries()) {
+    if (!keepIds.has(id)) {
+      geom.dispose()
+      externalGeometryCache.delete(id)
+      disposed++
+    }
+  }
+  return disposed
+}
+
+export function clearExternalGeometries(): void {
+  for (const geom of externalGeometryCache.values()) {
+    geom.dispose()
+  }
+  externalGeometryCache.clear()
 }
 
 function imageToDataUrl(img: unknown, cache?: WeakMap<object, string>): string | undefined {
@@ -52,9 +209,74 @@ function imageToDataUrl(img: unknown, cache?: WeakMap<object, string>): string |
   return result
 }
 
+function createCanvasTextureFromSource(
+  tex: THREE.Texture | null | undefined,
+  targetFlipY: boolean,
+  isSrgb: boolean,
+  cache?: WeakMap<object, Map<string, THREE.CanvasTexture>>
+): THREE.CanvasTexture | null {
+  if (!tex || !tex.image || typeof document === 'undefined') return null
+  const imgObj = tex.image as object
+  const key = `${targetFlipY ? 1 : 0}_${isSrgb ? 1 : 0}`
+  if (cache) {
+    const byVariant = cache.get(imgObj)
+    const hit = byVariant?.get(key)
+    if (hit) return hit
+  }
+  const img = tex.image as { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number }
+  const w = img.naturalWidth || img.width || 0
+  const h = img.naturalHeight || img.height || 0
+  if (w <= 0 || h <= 0) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.drawImage(tex.image as CanvasImageSource, 0, 0, w, h)
+  const canvasTex = new THREE.CanvasTexture(canvas)
+  canvasTex.flipY = targetFlipY
+  canvasTex.wrapS = THREE.ClampToEdgeWrapping
+  canvasTex.wrapT = THREE.ClampToEdgeWrapping
+  canvasTex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace
+  canvasTex.needsUpdate = true
+  if (cache) {
+    let byVariant = cache.get(imgObj)
+    if (!byVariant) {
+      byVariant = new Map()
+      cache.set(imgObj, byVariant)
+    }
+    byVariant.set(key, canvasTex)
+  }
+  return canvasTex
+}
+
+function extractLightweightMaterial(mat: THREE.Material | THREE.Material[] | undefined): MaterialProps {
+  const m = Array.isArray(mat) ? mat[0] : mat
+  if (m && m instanceof THREE.MeshStandardMaterial) {
+    const flipY = m.map
+      ? m.map.flipY
+      : m.roughnessMap
+        ? m.roughnessMap.flipY
+        : m.normalMap
+          ? m.normalMap.flipY
+          : false
+    return {
+      color: `#${m.color.getHexString()}`,
+      roughness: m.roughness,
+      metalness: Math.min(1, Math.max(0, m.metalness)),
+      emissive: `#${m.emissive.getHexString()}`,
+      emissiveIntensity: m.emissiveIntensity,
+      flatShading: m.flatShading,
+      flipY
+    }
+  }
+  return { ...createDefaultMaterial(), flipY: false }
+}
+
 function extractGltfMaterial(
   mat: THREE.Material | THREE.Material[] | undefined,
-  imgCache: WeakMap<object, string>
+  imgCache: WeakMap<object, string>,
+  donorMat?: THREE.MeshStandardMaterial | null
 ): MaterialProps {
   const m = Array.isArray(mat) ? mat[0] : mat
   if (m && m instanceof THREE.MeshStandardMaterial) {
@@ -81,25 +303,106 @@ function extractGltfMaterial(
       ...(aoUrl ? { aoMapDataUrl: aoUrl } : {})
     }
   }
+  if (m && (m instanceof THREE.MeshPhongMaterial || m instanceof THREE.MeshLambertMaterial)) {
+    const mapTex = m.map ?? donorMat?.map ?? null
+    const normalTex =
+      donorMat?.normalMap ?? (m instanceof THREE.MeshPhongMaterial ? m.normalMap : null) ?? null
+    const roughTex = donorMat?.roughnessMap ?? null
+    const metalTex = donorMat?.metalnessMap ?? null
+    const aoTex = donorMat?.aoMap ?? m.aoMap ?? null
+    const mapUrl = imageToDataUrl(mapTex?.image, imgCache)
+    const normalUrl = imageToDataUrl(normalTex?.image, imgCache)
+    const roughUrl = imageToDataUrl(roughTex?.image, imgCache)
+    const metalUrl = imageToDataUrl(metalTex?.image, imgCache)
+    const aoUrl = imageToDataUrl(aoTex?.image, imgCache)
+    const flipY = mapTex ? mapTex.flipY : m.map ? m.map.flipY : true
+    return {
+      color: mapUrl ? '#ffffff' : `#${m.color.getHexString()}`,
+      roughness: roughTex ? (donorMat?.roughness ?? 1.0) : 0.62,
+      metalness: metalTex ? Math.min(1, Math.max(0, donorMat?.metalness ?? 1.0)) : 0.08,
+      emissive: m.emissiveMap ? `#${m.emissive.getHexString()}` : '#000000',
+      emissiveIntensity: m.emissiveMap ? m.emissiveIntensity : 0,
+      flatShading: false,
+      flipY,
+      ...(mapUrl ? { mapDataUrl: mapUrl } : {}),
+      ...(roughUrl ? { roughnessMapDataUrl: roughUrl } : {}),
+      ...(metalUrl ? { metalnessMapDataUrl: metalUrl } : {}),
+      ...(normalUrl ? { normalMapDataUrl: normalUrl } : {}),
+      ...(aoUrl ? { aoMapDataUrl: aoUrl } : {})
+    }
+  }
   return { ...createDefaultMaterial(), flipY: false }
 }
 
 export async function parseGlbArrayBufferToSceneNodes(
   arrayBuffer: ArrayBuffer,
-  rootName = 'ComfyUI_Model'
+  rootName = 'ComfyUI_Model',
+  pbrDonorBuffer?: ArrayBuffer
 ): Promise<{ rootNode: SceneNodeData; childNodes: SceneNodeData[] }> {
-  const loader = new GLTFLoader()
-  const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-    loader.parse(
-      arrayBuffer,
-      '',
-      (result) => resolve(result as unknown as { scene: THREE.Group }),
-      (err) => reject(err instanceof Error ? err : new Error(String(err)))
-    )
-  })
+  const headerBytes = new Uint8Array(arrayBuffer, 0, Math.min(20, arrayBuffer.byteLength))
+  const headerText = new TextDecoder('ascii').decode(headerBytes)
+  const isFbx = /\.fbx$/i.test(rootName) || headerText.startsWith('Kaydara FBX') || headerText.startsWith('; FBX')
 
-  const sceneGroup = gltf.scene
+  let sceneGroup: THREE.Group
+  let animations: THREE.AnimationClip[] = []
+  let donorMat: THREE.MeshStandardMaterial | null = null
+  let donorSceneToDispose: THREE.Group | null = null
+
+  if (isFbx && pbrDonorBuffer && pbrDonorBuffer.byteLength > 0) {
+    try {
+      const donorLoader = new GLTFLoader()
+      const donorGltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+        donorLoader.parse(
+          pbrDonorBuffer,
+          '',
+          (result) => resolve(result as unknown as { scene: THREE.Group }),
+          (err) => reject(err instanceof Error ? err : new Error(String(err)))
+        )
+      })
+      donorSceneToDispose = donorGltf.scene
+      donorGltf.scene.traverse((obj) => {
+        if (!donorMat && obj instanceof THREE.Mesh) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+          const found = mats.find((mm): mm is THREE.MeshStandardMaterial => mm instanceof THREE.MeshStandardMaterial)
+          if (found) donorMat = found
+        }
+      })
+    } catch (e) {
+      console.warn('[glbImporter] Failed to parse PBR donor GLB:', e)
+    }
+  }
+
+  if (isFbx) {
+    const fbxLoader = new FBXLoader()
+    const parsedFbx = fbxLoader.parse(arrayBuffer, '')
+    sceneGroup = parsedFbx
+    animations = Array.isArray(parsedFbx.animations) ? parsedFbx.animations : []
+  } else {
+    const loader = new GLTFLoader()
+    const gltf = await new Promise<{ scene: THREE.Group; animations?: THREE.AnimationClip[] }>((resolve, reject) => {
+      loader.parse(
+        arrayBuffer,
+        '',
+        (result) => resolve(result as unknown as { scene: THREE.Group; animations?: THREE.AnimationClip[] }),
+        (err) => reject(err instanceof Error ? err : new Error(String(err)))
+      )
+    })
+    sceneGroup = gltf.scene
+    animations = Array.isArray(gltf.animations) ? gltf.animations : []
+  }
+
   sceneGroup.updateMatrixWorld(true)
+
+  // Check if this GLB contains a skeleton, skinned mesh, or animations
+  let boneCount = 0
+  let hasSkinnedMesh = false
+  let meshCountRaw = 0
+  sceneGroup.traverse((obj) => {
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) hasSkinnedMesh = true
+    if ((obj as THREE.Bone).isBone) boneCount++
+    if (obj instanceof THREE.Mesh) meshCountRaw++
+  })
+  const isRiggedOrAnimated = hasSkinnedMesh || boneCount > 0 || animations.length > 0
 
   // Normalize scale if unusually tiny or huge, then center X/Z on 0 and place min.y at 0
   const initialBox = new THREE.Box3().setFromObject(sceneGroup)
@@ -135,48 +438,239 @@ export async function parseGlbArrayBufferToSceneNodes(
     scale: [1, 1, 1]
   }
 
+  if (isRiggedOrAnimated && meshCountRaw > 0) {
+    const wrapper = new THREE.Group()
+    wrapper.name = `${rootName}_Rigged`
+    wrapper.add(sceneGroup)
+    let firstMat: THREE.Material | undefined
+    const donorTexCache = new WeakMap<object, Map<string, THREE.CanvasTexture>>()
+    try {
+      sceneGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true
+          obj.receiveShadow = true
+          if (obj.geometry && !obj.geometry.getAttribute('normal')) {
+            obj.geometry.computeVertexNormals()
+          }
+          const rawMats = Array.isArray(obj.material) ? obj.material : [obj.material]
+          const convertedMats = rawMats.map((m) => {
+            if (!m) return m
+            if (
+              isFbx &&
+              (m instanceof THREE.MeshPhongMaterial || m instanceof THREE.MeshLambertMaterial)
+            ) {
+              if (m.map) {
+                m.map.colorSpace = THREE.SRGBColorSpace
+                m.map.needsUpdate = true
+              }
+              const targetFlipY = m.map ? m.map.flipY : true
+              // WebGL ignores flipY=true on ImageBitmap textures created by GLTFLoader,
+              // so redraw donor PBR maps into cached CanvasTextures so ORM maps stay shared
+              // and flipY matches the FBX UV space.
+              const activeMap =
+                m.map ?? createCanvasTextureFromSource(donorMat?.map, targetFlipY, true, donorTexCache)
+              const activeNormalMap =
+                createCanvasTextureFromSource(donorMat?.normalMap, targetFlipY, false, donorTexCache) ??
+                (m instanceof THREE.MeshPhongMaterial ? m.normalMap : null)
+              const activeRoughnessMap = createCanvasTextureFromSource(
+                donorMat?.roughnessMap,
+                targetFlipY,
+                false,
+                donorTexCache
+              )
+              const activeMetalnessMap = createCanvasTextureFromSource(
+                donorMat?.metalnessMap,
+                targetFlipY,
+                false,
+                donorTexCache
+              )
+              const activeAoMap =
+                createCanvasTextureFromSource(donorMat?.aoMap, targetFlipY, false, donorTexCache) ?? m.aoMap
+              if (activeAoMap) {
+                activeAoMap.channel = 0
+                if (obj.geometry && !obj.geometry.getAttribute('uv1') && obj.geometry.getAttribute('uv')) {
+                  obj.geometry.setAttribute('uv1', obj.geometry.getAttribute('uv'))
+                }
+              }
+              if (
+                activeNormalMap &&
+                obj.geometry &&
+                !obj.geometry.getAttribute('tangent') &&
+                obj.geometry.getAttribute('uv') &&
+                obj.geometry.getAttribute('normal')
+              ) {
+                try {
+                  if (!obj.geometry.index) {
+                    const vertCount = obj.geometry.getAttribute('position')?.count ?? 0
+                    if (vertCount >= 3) {
+                      const seq = new Uint32Array(vertCount)
+                      for (let idx = 0; idx < vertCount; idx++) seq[idx] = idx
+                      obj.geometry.setIndex(new THREE.BufferAttribute(seq, 1))
+                    }
+                  }
+                  if (obj.geometry.index) {
+                    obj.geometry.computeTangents()
+                  }
+                } catch {
+                  // Ignore if geometry topology prevents tangent generation
+                }
+              }
+              const std = new THREE.MeshStandardMaterial({
+                name: m.name,
+                color: activeMap ? new THREE.Color('#ffffff') : m.color.clone(),
+                map: activeMap ?? null,
+                normalMap: activeNormalMap ?? null,
+                ...(donorMat?.normalScale
+                  ? { normalScale: donorMat.normalScale.clone() }
+                  : m instanceof THREE.MeshPhongMaterial && m.normalScale
+                    ? { normalScale: m.normalScale.clone() }
+                    : {}),
+                bumpMap: activeNormalMap ? null : m.bumpMap ?? null,
+                bumpScale: m.bumpScale,
+                roughnessMap: activeRoughnessMap ?? null,
+                metalnessMap: activeMetalnessMap ?? null,
+                aoMap: activeAoMap ?? null,
+                aoMapIntensity: activeAoMap ? (donorMat?.aoMapIntensity ?? 0.85) : 0,
+                emissive: m.emissiveMap ? m.emissive.clone() : new THREE.Color('#000000'),
+                emissiveMap: m.emissiveMap ?? null,
+                emissiveIntensity: m.emissiveMap ? m.emissiveIntensity : 0,
+                roughness: activeRoughnessMap ? (donorMat?.roughness ?? 1.0) : 0.62,
+                metalness: activeMetalnessMap ? (donorMat?.metalness ?? 1.0) : 0.08,
+                transparent: m.transparent,
+                opacity: m.opacity,
+                alphaTest: m.alphaTest,
+                side: THREE.DoubleSide
+              })
+
+              // Dispose any FBX textures from `m` that were replaced and not transferred to `std`
+              const oldTex = new Set<THREE.Texture>()
+              const keptTex = new Set<THREE.Texture>()
+              collectMaterialTextures(m, oldTex)
+              collectMaterialTextures(std, keptTex)
+              for (const t of oldTex) {
+                if (!keptTex.has(t)) disposeTextureAndBitmap(t)
+              }
+              m.dispose()
+              return std
+            }
+            m.side = THREE.DoubleSide
+            if (m instanceof THREE.MeshStandardMaterial && !isFbx) {
+              for (const tex of [m.map, m.roughnessMap, m.metalnessMap, m.normalMap, m.aoMap]) {
+                if (tex) {
+                  tex.flipY = false
+                  tex.needsUpdate = true
+                }
+              }
+            }
+            return m
+          })
+          if (Array.isArray(obj.material)) {
+            obj.material = convertedMats
+          } else if (convertedMats[0]) {
+            obj.material = convertedMats[0]
+          }
+          if (!firstMat && convertedMats[0]) firstMat = convertedMats[0]
+        }
+      })
+    } finally {
+      if (donorSceneToDispose) {
+        disposeObjectTree(donorSceneToDispose)
+        donorSceneToDispose = null
+      }
+    }
+
+    const riggedId = `rigged_${rootId}`
+    registerRiggedScene(riggedId, {
+      scene: wrapper,
+      animations,
+      boneCount
+    })
+
+    const meshId = generateNodeId('rigmesh')
+    const clipMeta = animations.map((clip, idx) => ({
+      name: clip.name || `Clip_${idx + 1}`,
+      duration: Number((clip.duration || 0).toFixed(2))
+    }))
+
+    return {
+      rootNode,
+      childNodes: [
+        {
+          id: meshId,
+          name: `${rootName}_Rig`,
+          kind: 'mesh',
+          parentId: rootId,
+          visible: true,
+          locked: false,
+          position: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          material: extractLightweightMaterial(firstMat),
+          riggedSceneId: riggedId,
+          boneCount,
+          animationClips: clipMeta
+        }
+      ]
+    }
+  }
+
   const childNodes: SceneNodeData[] = []
   let meshIndex = 0
-  const rootInv = new THREE.Matrix4().copy(sceneGroup.matrixWorld).invert()
   const imgCache = new WeakMap<object, string>()
+  const seenGeoms = new Set<THREE.BufferGeometry>()
 
-  sceneGroup.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      meshIndex += 1
-      const localMatrix = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld)
-      const pos = new THREE.Vector3()
-      const quat = new THREE.Quaternion()
-      const scl = new THREE.Vector3()
-      localMatrix.decompose(pos, quat, scl)
-      const euler = new THREE.Euler().setFromQuaternion(quat)
+  try {
+    // Use obj.matrixWorld directly (NOT rootInv) so scale normalization and
+    // bottom-center grounding (sceneGroup.position.y -= scaledBox.min.y) are preserved!
+    sceneGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        meshIndex += 1
+        const pos = new THREE.Vector3()
+        const quat = new THREE.Quaternion()
+        const scl = new THREE.Vector3()
+        obj.matrixWorld.decompose(pos, quat, scl)
+        const euler = new THREE.Euler().setFromQuaternion(quat)
 
-      const rawGeom =
-        obj.geometry instanceof THREE.BufferGeometry
-          ? obj.geometry
-          : new THREE.BoxGeometry(1, 1, 1)
-      const geom = toPlainBufferGeometry(rawGeom)
-      if (!geom.getAttribute('normal')) {
-        geom.computeVertexNormals()
+        const rawGeom =
+          obj.geometry instanceof THREE.BufferGeometry
+            ? obj.geometry
+            : new THREE.BoxGeometry(1, 1, 1)
+        let geom = toPlainBufferGeometry(rawGeom)
+        if (seenGeoms.has(geom)) {
+          geom = geom.clone()
+        }
+        seenGeoms.add(geom)
+        if (!geom.getAttribute('normal')) {
+          geom.computeVertexNormals()
+        }
+        const meshId = generateNodeId('mesh')
+        const extGeomId = `extgeom_${meshId}`
+        registerExternalGeometry(extGeomId, geom)
+
+        childNodes.push({
+          id: meshId,
+          name: obj.name || `${rootName}_Part_${meshIndex}`,
+          kind: 'mesh',
+          parentId: rootId,
+          visible: obj.visible,
+          locked: false,
+          position: [pos.x, pos.y, pos.z],
+          rotation: [euler.x, euler.y, euler.z],
+          scale: [scl.x, scl.y, scl.z],
+          material: extractGltfMaterial(obj.material, imgCache, donorMat),
+          externalGeometryId: extGeomId
+        })
       }
-      const meshId = generateNodeId('mesh')
-      const extGeomId = `extgeom_${meshId}`
-      registerExternalGeometry(extGeomId, geom)
-
-      childNodes.push({
-        id: meshId,
-        name: obj.name || `${rootName}_Part_${meshIndex}`,
-        kind: 'mesh',
-        parentId: rootId,
-        visible: obj.visible,
-        locked: false,
-        position: [pos.x, pos.y, pos.z],
-        rotation: [euler.x, euler.y, euler.z],
-        scale: [scl.x, scl.y, scl.z],
-        material: extractGltfMaterial(obj.material, imgCache),
-        externalGeometryId: extGeomId
-      })
+    })
+  } finally {
+    // Dispose temporary parsed materials, textures & ImageBitmaps without disposing geometries
+    // that are now owned by externalGeometryCache.
+    disposeMaterialsOnly(sceneGroup)
+    if (donorSceneToDispose) {
+      disposeObjectTree(donorSceneToDispose)
+      donorSceneToDispose = null
     }
-  })
+  }
 
   if (childNodes.length === 0) {
     throw new Error('The GLB file contained no valid 3D meshes.')

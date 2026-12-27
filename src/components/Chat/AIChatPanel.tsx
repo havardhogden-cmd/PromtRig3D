@@ -1,29 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react'
-import {
-  Bone,
-  Box,
-  ChevronDown,
-  ChevronRight,
-  Download,
-  Film,
-  Layers,
-  Loader2,
-  Settings,
-  Sparkles,
-  Upload,
-  Wand2
-} from 'lucide-react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, Loader2, Settings, Sparkles, Trash2 } from 'lucide-react'
 import { useEditorStore } from '../../store/useEditorStore'
-import { Hi3DResolution, Hi3DWeightDtype, Local3DPackId } from '../../types/scene'
+import { AppLanguage, GameAssetGoal, Hi3DResolution, Local3DPackId, LocalComfyJobType } from '../../types/scene'
 import {
   buildAutoRigWorkflow,
   buildDirect3DV3Workflow,
   buildImageTo3DWorkflow,
+  buildMeshOptimizeWorkflow,
   buildMotionWorkflow,
+  detectComfyNodeCapabilities,
   downloadComfyOutput,
-  freeComfyUIMemory,
+  getComfyAvailableNodes,
+  getComfyHyMotionModels,
   interruptComfyJob,
   pollComfyJob,
+  prepareVRAMForLocalJob,
   queueComfyWorkflow,
   uploadBinaryToComfyUI,
   uploadImageToComfyUI
@@ -31,19 +22,99 @@ import {
 import { prepareReferenceImageFor3D } from '../../utils/imageConceptClient'
 import { exportSceneToArrayBuffer } from '../../utils/exportUtils'
 import { refreshAvailableModelsAndEngines } from '../../utils/modelDiscovery'
+import { inspectGameReadiness } from '../../utils/meshValidator'
 import { Concept2DPanel } from './Concept2DPanel'
-import { StepGuideCard } from '../Toolbar/StepGuideCard'
+import { Step2MeshPanel, TrellisPreset } from './Step2MeshPanel'
+import { Step3TopoPanel } from './Step3TopoPanel'
+import { Step4RigPanel } from './Step4RigPanel'
+import { Step5AnimPanel } from './Step5AnimPanel'
+import {
+  findDerivedModels,
+  findParentModel,
+  findPbrDonorForModel,
+  getModelKind,
+  isOriginalPbrGlb,
+  ModelFileKind
+} from '../../utils/modelLineage'
+import { VramWarningModal } from '../Modals/VramWarningModal'
+import { evaluateVramPreFlight, VramPreFlightResult } from '../../utils/vramGuard'
 import { t } from '../../utils/i18n'
 
-type TrellisPreset = 'fast' | 'game-ready' | 'max-detail'
+function formatLocalGpuError(rawError: string, lang: AppLanguage): string {
+  const lower = rawError.toLowerCase()
+  if (
+    lower.includes('out of memory') ||
+    lower.includes('cuda error') ||
+    lower.includes('allocation on device') ||
+    lower.includes('oom')
+  ) {
+    return `${rawError}\n\n${t(
+      lang,
+      'Tip: Your GPU ran out of VRAM. Try Remesh Grid 512, 2048px texture, disable inline Direct3D-V3, or click Restart Engine below.',
+      'Tips: Grafikkortet gikk tom for VRAM. Prøv Remesh Grid 512, 2048px tekstur, slå av inline Direct3D-V3, eller klikk Start motor på nytt under.'
+    )}`
+  }
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('econnrefused') ||
+    lower.includes('networkerror') ||
+    lower.includes('502') ||
+    lower.includes('timeout')
+  ) {
+    return `${rawError}\n\n${t(
+      lang,
+      'Tip: Connection to ComfyUI was lost or timed out. Click Restart Engine below to recover.',
+      'Tips: Tilkoblingen til ComfyUI ble brutt eller fikk tidsavbrudd. Klikk Start motor på nytt under.'
+    )}`
+  }
+  return rawError
+}
+
+function getDeleteBadge(kind: ModelFileKind): { label: string; className: string } {
+  switch (kind) {
+    case 'anim':
+      return { label: 'ANIM', className: 'bg-purple-950/70 text-purple-300 border-purple-700/60' }
+    case 'rig':
+      return { label: 'RIG', className: 'bg-indigo-950/70 text-indigo-300 border-indigo-700/60' }
+    case 'lod':
+      return { label: 'LOD', className: 'bg-amber-950/70 text-amber-300 border-amber-700/60' }
+    case 'refine':
+      return { label: 'CLAY', className: 'bg-slate-800 text-slate-300 border-slate-700' }
+    case 'base':
+    default:
+      return { label: 'PBR', className: 'bg-emerald-950/70 text-emerald-300 border-emerald-700/60' }
+  }
+}
+
+function isIdentityTransform(
+  pos: [number, number, number],
+  rot: [number, number, number],
+  scl: [number, number, number]
+): boolean {
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-4
+  return (
+    near(pos[0], 0) &&
+    near(pos[1], 0) &&
+    near(pos[2], 0) &&
+    near(rot[0], 0) &&
+    near(rot[1], 0) &&
+    near(rot[2], 0) &&
+    near(scl[0], 1) &&
+    near(scl[1], 1) &&
+    near(scl[2], 1)
+  )
+}
 
 export const AIChatPanel: React.FC = () => {
   const pipelineStage = useEditorStore((s) => s.pipelineStage)
   const setPipelineStage = useEditorStore((s) => s.setPipelineStage)
+  const assetGoal = useEditorStore((s) => s.assetGoal)
+  const setAssetGoal = useEditorStore((s) => s.setAssetGoal)
   const referenceImage = useEditorStore((s) => s.referenceImage)
   const settings = useEditorStore((s) => s.settings)
   const lang = settings.language
   const updateSettings = useEditorStore((s) => s.updateSettings)
+  const settingsModalOpen = useEditorStore((s) => s.settingsModalOpen)
   const setSettingsModalOpen = useEditorStore((s) => s.setSettingsModalOpen)
   const setExportModalOpen = useEditorStore((s) => s.setExportModalOpen)
   const nodes = useEditorStore((s) => s.nodes)
@@ -57,6 +128,8 @@ export const AIChatPanel: React.FC = () => {
   const setLastLocalComfyJobType = useEditorStore((s) => s.setLastLocalComfyJobType)
   const activeProjectFolder = useEditorStore((s) => s.activeProjectFolder)
   const saveCurrentProject = useEditorStore((s) => s.saveCurrentProject)
+  const removeProjectModelRefs = useEditorStore((s) => s.removeProjectModelRefs)
+  const showToast = useEditorStore((s) => s.showToast)
 
   const saveModelToProjectFolder = async (
     buffer: ArrayBuffer,
@@ -84,10 +157,29 @@ export const AIChatPanel: React.FC = () => {
   const [useDirect3DV3Inline, setUseDirect3DV3Inline] = useState<boolean>(false)
   const [remeshResolution, setRemeshResolution] = useState<512 | 768>(512)
   const [showAdvanced3D, setShowAdvanced3D] = useState(false)
+  const [seedMode, setSeedMode] = useState<'random' | 'fixed'>('random')
+  const [fixedSeed, setFixedSeed] = useState<number>(421337)
+  const [lastUsedSeed, setLastUsedSeed] = useState<number | null>(null)
+  const [projectModels, setProjectModels] = useState<string[]>([])
+  const [loadingModelFile, setLoadingModelFile] = useState<string | null>(null)
+  const [deleteDialog, setDeleteDialog] = useState<{
+    target: string
+    derived: string[]
+    allModels: string[]
+    includeDerived: boolean
+    isDeleting: boolean
+  } | null>(null)
+  const [vramWarning, setVramWarning] = useState<{
+    jobType: LocalComfyJobType
+    jobLabel: string
+    result: VramPreFlightResult
+    isChecking: boolean
+    action: () => void
+  } | null>(null)
+  const [lodTargetTriangles, setLodTargetTriangles] = useState<number>(35000)
+  const [lodFillHoles, setLodFillHoles] = useState<boolean>(false)
+  const [isRestartingEngine, setIsRestartingEngine] = useState<boolean>(false)
   const [hi3dResolution, setHi3dResolution] = useState<Hi3DResolution>(settings.hi3dResolution || '1024')
-  const [hi3dWeightDtype, setHi3dWeightDtype] = useState<Hi3DWeightDtype>(
-    settings.hi3dWeightDtype || 'fp8'
-  )
   const [hi3dDecimate, setHi3dDecimate] = useState(true)
   const [isRunning, setIsRunning] = useState(false)
   const [statusText, setStatusText] = useState('')
@@ -95,8 +187,60 @@ export const AIChatPanel: React.FC = () => {
   const [activityLog, setActivityLog] = useState<Array<{ time: string; text: string }>>([])
   const [errorText, setErrorText] = useState<string | null>(null)
   const [installedPacks, setInstalledPacks] = useState<Set<Local3DPackId>>(new Set())
+  const [liveComfyNodes, setLiveComfyNodes] = useState<Set<string> | null>(null)
   const [engineRunning, setEngineRunning] = useState(false)
+  const [rigMode, setRigMode] = useState<'mia' | 'unirig_humanoid' | 'unirig'>('mia')
+  const [rigNoFingers, setRigNoFingers] = useState<boolean>(true)
+  const [rigResetToRest, setRigResetToRest] = useState<boolean>(false)
+  const [motionDuration, setMotionDuration] = useState<2 | 4 | 6>(4)
+  const [motionInPlace, setMotionInPlace] = useState<boolean>(true)
   const [motionPrompt, setMotionPrompt] = useState('Idle breathing animation, subtle arm movement')
+
+  const abortRef = useRef<AbortController | null>(null)
+  const glbInputRef = useRef<HTMLInputElement | null>(null)
+
+  const applyAssetGoalPreset = (goal: GameAssetGoal) => {
+    setAssetGoal(goal)
+    if (goal === 'character') {
+      setBaseMeshModel('pixal3d')
+      setTrellisPreset('game-ready')
+      setTargetTriangles(120000)
+      setRemeshResolution(512)
+      setShapeSteps(24)
+      setTextureResolution(2048)
+      setPixal3dFov(35)
+      setRigMode('mia')
+      setRigNoFingers(true)
+    } else if (goal === 'hero_character') {
+      setBaseMeshModel('pixal3d')
+      setTrellisPreset('max-detail')
+      setTargetTriangles(350000)
+      setRemeshResolution(768)
+      setShapeSteps(32)
+      setTextureResolution(4096)
+      setPixal3dFov(35)
+      setRigMode('unirig_humanoid')
+      setRigNoFingers(false)
+    } else if (goal === 'weapon_prop') {
+      setBaseMeshModel('pixal3d')
+      setTrellisPreset('game-ready')
+      setTargetTriangles(80000)
+      setRemeshResolution(512)
+      setShapeSteps(24)
+      setTextureResolution(2048)
+      setPixal3dFov(49.13)
+    } else if (goal === 'creature') {
+      setBaseMeshModel('pixal3d')
+      setTrellisPreset('game-ready')
+      setTargetTriangles(120000)
+      setRemeshResolution(512)
+      setShapeSteps(24)
+      setTextureResolution(2048)
+      setPixal3dFov(35)
+      setRigMode('unirig')
+      setRigNoFingers(true)
+    }
+  }
 
   const describe3DNode = (nodeId: string | undefined, step?: number, totalSteps?: number): string => {
     const stepSuffix = step !== undefined && totalSteps ? ` (${step}/${totalSteps})` : ''
@@ -169,11 +313,82 @@ export const AIChatPanel: React.FC = () => {
     }
   }
 
+  const describeAnimNode = (nodeId: string | undefined, fallback?: string, step?: number, totalSteps?: number): string => {
+    const stepSuffix = step !== undefined && totalSteps ? ` (${step}/${totalSteps})` : ''
+    switch (nodeId) {
+      case '1':
+        return t(lang, 'Loading HY-Motion 1.0 Lite model onto GPU', 'Laster HY-Motion 1.0 Lite inn på grafikkortet')
+      case '2':
+        return t(lang, 'Loading text encoders (CLIP + Qwen3-8B)', 'Laster tekstmodellene (CLIP + Qwen3-8B)')
+      case '3':
+        return t(lang, 'Encoding animation prompt', 'Tolker animasjonsteksten')
+      case '4':
+        return t(lang, 'Generating 3D skeleton motion', 'Genererer 3D-skjelettbevegelse') + stepSuffix
+      case '5':
+        return t(lang, 'Retargeting animation onto your rigged FBX', 'Overfører animasjon til rigget FBX-karakter')
+      default:
+        return fallback || (t(lang, 'Animating on GPU', 'Animerer på GPU') + stepSuffix)
+    }
+  }
+
+  const describeRigNode = (nodeId: string | undefined, fallback?: string, step?: number, totalSteps?: number): string => {
+    const stepSuffix = step !== undefined && totalSteps ? ` (${step}/${totalSteps})` : ''
+    switch (nodeId) {
+      case '1':
+        return t(lang, 'Loading 3D mesh for rigging', 'Laster 3D-modell for rigging')
+      case '2':
+        return t(lang, 'Preparing skeleton & normalization', 'Klargjør skjelett og normalisering')
+      case '3':
+      case '4':
+        return t(lang, 'Predicting joints & skin weights on GPU', 'Beregner ledd og skin weights på GPU') + stepSuffix
+      case '5':
+        return t(lang, 'Exporting rigged FBX/GLB', 'Eksporterer rigget FBX/GLB')
+      default:
+        return fallback || (t(lang, 'Auto-rigging mesh', 'Rigger modell') + stepSuffix)
+    }
+  }
+
+  const runWithVramCheck = async (
+    jobType: LocalComfyJobType,
+    jobLabel: string,
+    action: () => void
+  ): Promise<boolean> => {
+    const api = window.promptrig3d
+    if (!api?.getGpuVramReport) return true
+    try {
+      const report = await api.getGpuVramReport()
+      const evalRes = evaluateVramPreFlight(report, jobType)
+      if (evalRes.status === 'ok') return true
+      setVramWarning({
+        jobType,
+        jobLabel,
+        result: evalRes,
+        isChecking: false,
+        action
+      })
+      return false
+    } catch {
+      return true
+    }
+  }
+
+  const handleRecheckVram = async () => {
+    const api = window.promptrig3d
+    if (!vramWarning || !api?.getGpuVramReport) return
+    setVramWarning((prev) => (prev ? { ...prev, isChecking: true } : null))
+    try {
+      const report = await api.getGpuVramReport()
+      const nextResult = evaluateVramPreFlight(report, vramWarning.jobType)
+      setVramWarning((prev) => (prev ? { ...prev, result: nextResult, isChecking: false } : null))
+    } catch {
+      setVramWarning((prev) => (prev ? { ...prev, isChecking: false } : null))
+    }
+  }
+
   const pushLog = (text: string) => {
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     setActivityLog((prev) => {
       if (prev.length > 0 && prev[prev.length - 1].text === text) return prev
-      // Avoid spamming consecutive step updates for the same node
       const lastPrefix = prev[prev.length - 1]?.text.split(' (')[0]
       const nextPrefix = text.split(' (')[0]
       if (prev.length > 0 && lastPrefix === nextPrefix && text.includes('(')) {
@@ -183,10 +398,7 @@ export const AIChatPanel: React.FC = () => {
     })
   }
 
-  const abortRef = useRef<AbortController | null>(null)
-  const glbInputRef = useRef<HTMLInputElement | null>(null)
-
-  const checkPacks = async () => {
+  const checkPacks = useCallback(async () => {
     const api = window.promptrig3d
     if (!api?.getLocal3DEngineStatus) return
     try {
@@ -196,33 +408,267 @@ export const AIChatPanel: React.FC = () => {
     } catch {
       // Ignore if running without Electron
     }
+  }, [settings.comfyuiUrl])
+
+  const refreshLiveNodes = useCallback(async () => {
+    try {
+      const nodesSet = await getComfyAvailableNodes(settings.comfyuiUrl)
+      setLiveComfyNodes(nodesSet)
+    } catch {
+      setLiveComfyNodes(null)
+    }
+  }, [settings.comfyuiUrl])
+
+  useEffect(() => {
+    if (!settingsModalOpen) {
+      void checkPacks()
+      if (pipelineStage === 'rigging' || pipelineStage === 'animation') {
+        void refreshLiveNodes()
+      }
+    }
+  }, [settings.comfyuiUrl, pipelineStage, settingsModalOpen, checkPacks, refreshLiveNodes])
+
+  const refreshProjectModels = useCallback(async () => {
+    const api = window.promptrig3d
+    if (!activeProjectFolder || !api?.listProjectAssets) {
+      setProjectModels([])
+      return
+    }
+    try {
+      const assets = await api.listProjectAssets(activeProjectFolder)
+      setProjectModels(assets.models.filter((f) => /\.(glb|gltf|fbx)$/i.test(f)))
+    } catch {
+      setProjectModels([])
+    }
+  }, [activeProjectFolder])
+
+  useEffect(() => {
+    void refreshProjectModels()
+  }, [refreshProjectModels, importedGlbName, pipelineStage])
+
+  const loadProjectPbrDonorBuffer = async (
+    targetFilename: string,
+    explicitParentName?: string
+  ): Promise<ArrayBuffer | undefined> => {
+    if (!/\.fbx$/i.test(targetFilename)) return undefined
+    const api = window.promptrig3d
+    if (!activeProjectFolder || !api?.listProjectAssets || !api?.readProjectAsset) return undefined
+    try {
+      const assets = await api.listProjectAssets(activeProjectFolder)
+      const parents = { ...(useEditorStore.getState().phase2Assets.modelParents ?? {}) }
+      if (explicitParentName && explicitParentName !== targetFilename) {
+        parents[targetFilename] = explicitParentName
+      }
+      const donorName = findPbrDonorForModel(targetFilename, assets.models, parents)
+      if (!donorName) return undefined
+      const donorRes = await api.readProjectAsset(activeProjectFolder, 'models', donorName)
+      return donorRes.success && donorRes.data ? donorRes.data : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  const handleLoadProjectModel = async (filename: string) => {
+    const api = window.promptrig3d
+    if (!activeProjectFolder || !api?.readProjectAsset || loadingModelFile) return
+    setLoadingModelFile(filename)
+    setErrorText(null)
+    try {
+      const res = await api.readProjectAsset(activeProjectFolder, 'models', filename)
+      if (!res.success || !res.data) {
+        throw new Error(res.error || t(lang, 'Could not read model file.', 'Kunne ikke lese modellfil.'))
+      }
+      const pbrDonorBuffer = await loadProjectPbrDonorBuffer(filename)
+      await importGlbBufferToScene(res.data, filename, {
+        replaceScene: true,
+        sourceModelFile: `models/${filename}`,
+        pbrDonorBuffer
+      })
+      saveCurrentProject()
+      setStatusText(t(lang, `Loaded ${filename}`, `Lastet ${filename}`))
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoadingModelFile(null)
+    }
   }
 
   useEffect(() => {
-    void checkPacks()
-  }, [settings.comfyuiUrl, pipelineStage])
+    if (!deleteDialog) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleteDialog.isDeleting) {
+        setDeleteDialog(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [deleteDialog])
+
+  const handleDeleteProjectModel = async (filename: string) => {
+    const api = window.promptrig3d
+    if (!activeProjectFolder || !api?.deleteProjectAsset) return
+    let allModels = projectModels
+    if (api.listProjectAssets) {
+      try {
+        const assets = await api.listProjectAssets(activeProjectFolder)
+        allModels = assets.models.filter((f) => /\.(glb|gltf|fbx)$/i.test(f))
+      } catch {
+        // Fallback to cached projectModels
+      }
+    }
+    const modelParents = useEditorStore.getState().phase2Assets.modelParents ?? {}
+    const derived = findDerivedModels(filename, allModels, modelParents)
+    setDeleteDialog({
+      target: filename,
+      derived,
+      allModels,
+      includeDerived: true,
+      isDeleting: false
+    })
+  }
+
+  const handleConfirmDeleteModel = async () => {
+    const api = window.promptrig3d
+    if (!deleteDialog || deleteDialog.isDeleting || !activeProjectFolder || !api?.deleteProjectAsset) return
+    const { target, derived, allModels, includeDerived } = deleteDialog
+    const filesToDelete = includeDerived ? [target, ...derived] : [target]
+    const deleteSet = new Set(filesToDelete)
+
+    const storeState = useEditorStore.getState()
+    const baseOf = (p: string | null | undefined) => (p ? p.split(/[/\\]/).pop() ?? p : '')
+    const activeNameBase = baseOf(storeState.importedGlbName)
+    const activeFileBase = baseOf(storeState.phase2Assets.activeModelFile)
+    const activeWasDeleted = Boolean(
+      (activeNameBase && deleteSet.has(activeNameBase)) ||
+        (activeFileBase && deleteSet.has(activeFileBase))
+    )
+    const modelParents = storeState.phase2Assets.modelParents ?? {}
+    const fallbackParent =
+      getModelKind(target) !== 'base'
+        ? findParentModel(target, allModels, modelParents)
+        : undefined
+    const fallbackParentToLoad =
+      fallbackParent && !deleteSet.has(fallbackParent) && allModels.includes(fallbackParent)
+        ? fallbackParent
+        : undefined
+
+    setDeleteDialog((prev) => (prev ? { ...prev, isDeleting: true } : null))
+    const deletedFiles: string[] = []
+    const failedFiles: string[] = []
+
+    try {
+      for (const file of filesToDelete) {
+        const res = await api.deleteProjectAsset(activeProjectFolder, 'models', file)
+        if (res.success) {
+          deletedFiles.push(file)
+        } else {
+          failedFiles.push(res.error ? `${file} (${res.error})` : file)
+        }
+      }
+
+      if (deletedFiles.length > 0) {
+        removeProjectModelRefs(deletedFiles, true)
+      }
+
+      if (activeWasDeleted && fallbackParentToLoad && deletedFiles.includes(target)) {
+        await handleLoadProjectModel(fallbackParentToLoad)
+      } else {
+        saveCurrentProject()
+      }
+
+      await refreshProjectModels()
+      setDeleteDialog(null)
+
+      if (failedFiles.length > 0) {
+        const errMsg = t(
+          lang,
+          `Could not delete: ${failedFiles.join(', ')}`,
+          `Kunne ikke slette: ${failedFiles.join(', ')}`
+        )
+        setErrorText(errMsg)
+        showToast(errMsg, 'error')
+      } else {
+        const linkedCount = Math.max(0, deletedFiles.length - 1)
+        const okMsg =
+          linkedCount > 0
+            ? t(
+                lang,
+                `Deleted ${target} and ${linkedCount} linked file(s).`,
+                `Slettet ${target} og ${linkedCount} tilhørende fil(er).`
+              )
+            : t(lang, `Deleted ${target}.`, `Slettet ${target}.`)
+        setStatusText(okMsg)
+        showToast(okMsg, 'success')
+      }
+    } catch (err) {
+      setDeleteDialog(null)
+      const msg = err instanceof Error ? err.message : String(err)
+      setErrorText(msg)
+      showToast(msg, 'error')
+    }
+  }
+
+  const handleRestartEngine = async () => {
+    const api = window.promptrig3d
+    if (!api?.stopLocal3DEngine || !api?.startLocal3DEngine || isRestartingEngine) return
+    setIsRestartingEngine(true)
+    setStatusText(t(lang, 'Restarting local ComfyUI engine...', 'Starter lokal ComfyUI-motor på nytt...'))
+    try {
+      await api.stopLocal3DEngine()
+      const res = await api.startLocal3DEngine({ comfyuiUrl: settings.comfyuiUrl })
+      if (!res.success) {
+        throw new Error(res.error || t(lang, 'Could not restart ComfyUI.', 'Kunne ikke starte ComfyUI på nytt.'))
+      }
+      setEngineRunning(true)
+      setErrorText(null)
+      setStatusText(t(lang, 'Engine restarted and ready.', 'Motoren er startet på nytt og klar.'))
+      void refreshAvailableModelsAndEngines()
+      void refreshLiveNodes()
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : String(err))
+    } finally {
+      setIsRestartingEngine(false)
+    }
+  }
+
+  const gameReadiness = useMemo(
+    () => inspectGameReadiness(rootIds, nodes),
+    [rootIds, nodes, totalTriangles]
+  )
 
   const ensureEngineRunning = async () => {
     const api = window.promptrig3d
     if (api?.startLocal3DEngine && !engineRunning) {
-      setStatusText('Starting local ComfyUI engine...')
+      setStatusText(t(lang, 'Starting local ComfyUI engine...', 'Starter lokal ComfyUI-motor...'))
       const res = await api.startLocal3DEngine({ comfyuiUrl: settings.comfyuiUrl })
       if (!res.success) {
-        throw new Error(res.error || 'Could not start ComfyUI.')
+        throw new Error(res.error || t(lang, 'Could not start ComfyUI.', 'Kunne ikke starte ComfyUI.'))
       }
       setEngineRunning(true)
       void refreshAvailableModelsAndEngines()
     }
   }
 
-  const handleGenerateTrellis = async () => {
+  const handleGenerateTrellis = async (skipVramCheck = false) => {
     if (!referenceImage) {
-      setErrorText('No reference image yet. Go back to Step 1 and create or import an image first.')
+      setErrorText(
+        t(
+          lang,
+          'No reference image yet. Go back to Step 1 and create or import an image first.',
+          'Ingen referansebilde ennå. Gå tilbake til Steg 1 og lag eller importer et bilde først.'
+        )
+      )
       return
     }
     if (activeLocalGpuJob) {
-      setErrorText(`GPU is busy with "${activeLocalGpuJob.label}".`)
+      setErrorText(
+        t(lang, `GPU is busy with "${activeLocalGpuJob.label}".`, `GPU er opptatt med "${activeLocalGpuJob.label}".`)
+      )
       return
+    }
+    if (!skipVramCheck) {
+      const ok = await runWithVramCheck('comfy-3d', 'Image → 3D', () => void handleGenerateTrellis(true))
+      if (!ok) return
     }
 
     setErrorText(null)
@@ -235,6 +681,12 @@ export const AIChatPanel: React.FC = () => {
 
     try {
       await ensureEngineRunning()
+      await prepareVRAMForLocalJob({
+        jobType: 'comfy-3d',
+        comfyuiUrl: settings.comfyuiUrl,
+        onStatus: (txt) => setStatusText(txt)
+      })
+
       const activeMeshModel =
         baseMeshModel === 'pixal3d'
           ? installedPacks.has('mesh-pixal3d')
@@ -243,24 +695,27 @@ export const AIChatPanel: React.FC = () => {
           : installedPacks.has('mesh-trellis2')
           ? 'trellis2'
           : 'pixal3d'
+      const activeModelLabel = activeMeshModel === 'pixal3d' ? 'Pixal3D' : 'TRELLIS.2'
+      const resolvedSeed =
+        seedMode === 'fixed'
+          ? Math.max(0, Math.floor(Number.isFinite(fixedSeed) ? fixedSeed : 0))
+          : Math.floor(Math.random() * 1_000_000_000)
+      setLastUsedSeed(resolvedSeed)
+
       setActiveLocalGpuJob({
         source: 'comfy-3d',
-        label: `Image → 3D (${activeMeshModel === 'pixal3d' ? 'Pixal3D' : 'TRELLIS.2'} · ${trellisPreset})`,
+        label: `Image → 3D (${activeModelLabel} · ${trellisPreset})`,
         startedAt: Date.now()
       })
-
-      setStatusText('Clearing VRAM before Trellis 2...')
-      await freeComfyUIMemory(settings.comfyuiUrl)
 
       const hasBiRefNet = installedPacks.has('img2d-birefnet')
       setStatusText(
         hasBiRefNet
-          ? 'Preparing image for official BiRefNet cutout...'
-          : 'Preparing clean centered cutout (prevents box artifacts)...'
+          ? t(lang, 'Preparing image for BiRefNet AI cutout...', 'Klargjør bilde for BiRefNet AI-utklipp...')
+          : t(lang, 'Preparing clean centered cutout...', 'Klargjør sentrert utklipp...')
       )
       const prepared = await prepareReferenceImageFor3D(referenceImage, {
         outputSize: 1024,
-        // Exact match to official Comfy-Org ImageCropToMask pad_factor=1.1: (1 - 1/1.1)/2 ≈ 0.0455
         paddingRatio: 0.0455,
         skipLocalBgRemoval: hasBiRefNet
       })
@@ -269,8 +724,8 @@ export const AIChatPanel: React.FC = () => {
 
       setStatusText(
         useComfyBiRefNet
-          ? 'Uploading image (BiRefNet cutout runs inside ComfyUI)...'
-          : 'Uploading clean cutout to ComfyUI...'
+          ? t(lang, 'Uploading image (BiRefNet cutout runs in ComfyUI)...', 'Laster opp bilde (BiRefNet-utklipp kjøres i ComfyUI)...')
+          : t(lang, 'Uploading clean cutout to ComfyUI...', 'Laster opp utklipp til ComfyUI...')
       )
       const uploaded = await uploadImageToComfyUI(
         settings.comfyuiUrl,
@@ -292,12 +747,15 @@ export const AIChatPanel: React.FC = () => {
         useDirect3DV3Refine: direct3dInstalledNow && useDirect3DV3Inline && trellisPreset !== 'fast',
         pixal3dFov,
         remeshResolution,
-        useComfyBiRefNet
+        useComfyBiRefNet,
+        seed: resolvedSeed
       })
 
       const clientId = `promptrig3d-${Date.now()}`
       const promptId = await queueComfyWorkflow(settings.comfyuiUrl, workflow, clientId, abort.signal)
-      setStatusText('Generating 3D mesh on GPU (Trellis 2)...')
+      setStatusText(
+        t(lang, `Generating 3D mesh on GPU (${activeModelLabel})...`, `Genererer 3D-modell på GPU (${activeModelLabel})...`)
+      )
 
       const outputs = await pollComfyJob(
         settings.comfyuiUrl,
@@ -318,10 +776,18 @@ export const AIChatPanel: React.FC = () => {
 
       const glbOut = outputs.find((o) => /\.glb$/i.test(o.filename)) ?? outputs[0]
       if (!glbOut) {
-        throw new Error('Trellis 2 finished, but returned no .GLB file.')
+        throw new Error(
+          t(
+            lang,
+            `${activeModelLabel} finished, but returned no .GLB file.`,
+            `${activeModelLabel} ble ferdig, men returnerte ingen .GLB-fil.`
+          )
+        )
       }
 
-      setStatusText('Downloading, saving to project folder & importing .GLB...')
+      setStatusText(
+        t(lang, 'Downloading, saving to models/ & importing .GLB...', 'Laster ned, lagrer i models/ og importerer .GLB...')
+      )
       const { arrayBuffer } = await downloadComfyOutput(settings.comfyuiUrl, glbOut, abort.signal)
       const savedName = `${activeMeshModel}_${Date.now()}.glb`
       const relModel = await saveModelToProjectFolder(arrayBuffer, savedName)
@@ -330,19 +796,21 @@ export const AIChatPanel: React.FC = () => {
         sourceModelFile: relModel
       })
       saveCurrentProject()
+      void refreshProjectModels()
       setLastLocalComfyJobType('comfy-3d')
       setStatusText(
         t(
           lang,
-          'Saved in models/! You can inspect/export in Step 3.',
-          'Lagret i models/! Du kan inspisere og eksportere i Steg 3.'
+          `Saved in models/ (Seed: ${resolvedSeed})! Inspect or export in Step 3.`,
+          `Lagret i models/ (Seed: ${resolvedSeed})! Inspiser eller eksporter i Steg 3.`
         )
       )
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
-        setStatusText('Cancelled.')
+        setStatusText(t(lang, 'Cancelled.', 'Avbrutt.'))
       } else {
-        setErrorText(err instanceof Error ? err.message : String(err))
+        const msg = err instanceof Error ? err.message : String(err)
+        setErrorText(formatLocalGpuError(msg, lang))
       }
     } finally {
       setIsRunning(false)
@@ -351,7 +819,7 @@ export const AIChatPanel: React.FC = () => {
     }
   }
 
-  const handleRefineDirect3DV3 = async () => {
+  const handleRefineDirect3DV3 = async (skipVramCheck = false) => {
     if (!referenceImage) {
       setErrorText(
         t(
@@ -373,28 +841,36 @@ export const AIChatPanel: React.FC = () => {
       return
     }
     if (activeLocalGpuJob) {
-      setErrorText(`GPU is busy with "${activeLocalGpuJob.label}".`)
+      setErrorText(
+        t(lang, `GPU is busy with "${activeLocalGpuJob.label}".`, `GPU er opptatt med "${activeLocalGpuJob.label}".`)
+      )
       return
+    }
+    if (!skipVramCheck) {
+      const ok = await runWithVramCheck('comfy-refine', 'Direct3D-V3 1.1', () => void handleRefineDirect3DV3(true))
+      if (!ok) return
     }
 
     setErrorText(null)
     setActivityLog([])
     setJobPercent(5)
-    pushLog(t(lang, 'Starting 3D generation job...', 'Starter 3D-generering...'))
+    pushLog(t(lang, 'Starting Direct3D-V3 1.1 refinement...', 'Starter Direct3D-V3 1.1-forfining...'))
     setIsRunning(true)
     const abort = new AbortController()
     abortRef.current = abort
 
     try {
       await ensureEngineRunning()
+      await prepareVRAMForLocalJob({
+        jobType: 'comfy-refine',
+        comfyuiUrl: settings.comfyuiUrl,
+        onStatus: (txt) => setStatusText(txt)
+      })
       setActiveLocalGpuJob({
         source: 'comfy-refine',
         label: `Direct3D-V3 1.1 INT8 (${hi3dResolution}³)`,
         startedAt: Date.now()
       })
-
-      setStatusText(t(lang, 'Freeing VRAM before Direct3D-V3...', 'Tømmer VRAM før Direct3D-V3...'))
-      await freeComfyUIMemory(settings.comfyuiUrl)
 
       setStatusText(t(lang, 'Exporting current base mesh...', 'Eksporterer nåværende base-modell...'))
       const coarseBuffer = await exportSceneToArrayBuffer(nodes, rootIds, selectedIds, {
@@ -444,7 +920,14 @@ export const AIChatPanel: React.FC = () => {
       const outputs = await pollComfyJob(
         settings.comfyuiUrl,
         promptId,
-        (p) => setStatusText(p.statusText || 'Refining mesh with Direct3D-V3 1.1...'),
+        (p) => {
+          const msg = p.statusText || 'Refining mesh with Direct3D-V3 1.1...'
+          setStatusText(msg)
+          if (typeof p.percent === 'number' && p.percent > 0) {
+            setJobPercent(p.percent)
+          }
+          pushLog(msg)
+        },
         abort.signal,
         clientId
       )
@@ -457,13 +940,20 @@ export const AIChatPanel: React.FC = () => {
       setStatusText(t(lang, 'Saving refined .GLB to models/ & importing...', 'Lagrer forfinet .GLB i models/ og importerer...'))
       const { arrayBuffer } = await downloadComfyOutput(settings.comfyuiUrl, glbOut, abort.signal)
       const savedName = `direct3dv3_${hi3dResolution}_${Date.now()}.glb`
+      const sourceParentName =
+        useEditorStore.getState().phase2Assets.activeModelFile?.split(/[/\\]/).pop() ||
+        importedGlbName ||
+        undefined
       const relModel = await saveModelToProjectFolder(arrayBuffer, savedName)
       await importGlbBufferToScene(arrayBuffer, savedName, {
         replaceScene: true,
-        sourceModelFile: relModel
+        sourceModelFile: relModel,
+        parentModelFile: sourceParentName
       })
       saveCurrentProject()
+      void refreshProjectModels()
       setLastLocalComfyJobType('comfy-refine')
+      setJobPercent(100)
       setStatusText(
         t(
           lang,
@@ -473,9 +963,132 @@ export const AIChatPanel: React.FC = () => {
       )
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
-        setStatusText('Cancelled.')
+        setStatusText(t(lang, 'Cancelled.', 'Avbrutt.'))
       } else {
-        setErrorText(err instanceof Error ? err.message : String(err))
+        const msg = err instanceof Error ? err.message : String(err)
+        setErrorText(formatLocalGpuError(msg, lang))
+      }
+    } finally {
+      setIsRunning(false)
+      abortRef.current = null
+      setActiveLocalGpuJob(null)
+    }
+  }
+
+  const handleOptimizeMesh = async (skipVramCheck = false) => {
+    if (rootIds.length === 0) {
+      setErrorText(t(lang, 'No 3D model in scene to optimize.', 'Ingen 3D-modell i scenen å optimalisere.'))
+      return
+    }
+    if (activeLocalGpuJob) {
+      setErrorText(
+        t(lang, `GPU is busy with "${activeLocalGpuJob.label}".`, `GPU er opptatt med "${activeLocalGpuJob.label}".`)
+      )
+      return
+    }
+    if (!skipVramCheck) {
+      const ok = await runWithVramCheck('comfy-refine', 'LOD / Decimate', () => void handleOptimizeMesh(true))
+      if (!ok) return
+    }
+
+    setErrorText(null)
+    setActivityLog([])
+    pushLog(t(lang, 'Starting LOD optimization...', 'Starter LOD-optimalisering...'))
+    setJobPercent(10)
+    setIsRunning(true)
+    const abort = new AbortController()
+    abortRef.current = abort
+
+    try {
+      await ensureEngineRunning()
+      await prepareVRAMForLocalJob({
+        jobType: 'comfy-refine',
+        comfyuiUrl: settings.comfyuiUrl,
+        onStatus: (txt) => setStatusText(txt)
+      })
+      const labelK = Math.max(1, Math.round(lodTargetTriangles / 1000))
+      setActiveLocalGpuJob({
+        source: 'comfy-refine',
+        label: `LOD Optimize (${labelK}k tris)`,
+        startedAt: Date.now()
+      })
+
+      setStatusText(t(lang, 'Exporting current mesh...', 'Eksporterer nåværende modell...'))
+      const buffer = await exportSceneToArrayBuffer(nodes, rootIds, selectedIds, {
+        format: 'glb',
+        pivotBottomCenter: false,
+        selectedOnly: false
+      })
+      const blob = new Blob([buffer], { type: 'model/gltf-binary' })
+
+      setStatusText(t(lang, 'Uploading mesh to ComfyUI...', 'Laster opp modell til ComfyUI...'))
+      const uploaded = await uploadBinaryToComfyUI(
+        settings.comfyuiUrl,
+        blob,
+        `lod_src_${Date.now()}.glb`,
+        abort.signal,
+        '3d'
+      )
+      const modelFileParam = uploaded.subfolder ? `${uploaded.subfolder}/${uploaded.filename}` : uploaded.filename
+
+      const workflow = buildMeshOptimizeWorkflow(modelFileParam, {
+        targetTriangles: lodTargetTriangles,
+        fillHoles: lodFillHoles,
+        weldVertices: true,
+        smoothNormals: true
+      })
+
+      const clientId = `promptrig-lod-${Date.now()}`
+      const promptId = await queueComfyWorkflow(settings.comfyuiUrl, workflow, clientId, abort.signal)
+      setStatusText(t(lang, `Decimating mesh to ~${labelK}k tris...`, `Forenkler modell til ~${labelK}k trekanter...`))
+
+      const outputs = await pollComfyJob(
+        settings.comfyuiUrl,
+        promptId,
+        (p) => {
+          if (typeof p.percent === 'number' && p.percent > 0) setJobPercent(p.percent)
+          const msg = p.statusText || t(lang, 'Optimizing topology...', 'Optimaliserer topologi...')
+          setStatusText(msg)
+          pushLog(msg)
+        },
+        abort.signal,
+        clientId
+      )
+
+      const glbOut = outputs.find((o) => /\.glb$/i.test(o.filename)) ?? outputs[0]
+      if (!glbOut) {
+        throw new Error(t(lang, 'Optimizer finished without returning a .GLB file.', 'Optimalisering ferdig uten .GLB-fil.'))
+      }
+
+      const { arrayBuffer } = await downloadComfyOutput(settings.comfyuiUrl, glbOut, abort.signal)
+      const savedName = `lod_${labelK}k_${Date.now()}.glb`
+      const sourceParentName =
+        useEditorStore.getState().phase2Assets.activeModelFile?.split(/[/\\]/).pop() ||
+        importedGlbName ||
+        undefined
+      const relModel = await saveModelToProjectFolder(arrayBuffer, savedName)
+      await importGlbBufferToScene(arrayBuffer, savedName, {
+        replaceScene: true,
+        sourceModelFile: relModel,
+        parentModelFile: sourceParentName
+      })
+      saveCurrentProject()
+      void refreshProjectModels()
+      setLastLocalComfyJobType('comfy-refine')
+      setJobPercent(100)
+      setStatusText(
+        t(
+          lang,
+          `Saved ${savedName} in models/! Switch back to the original PBR mesh anytime below.`,
+          `Lagret ${savedName} i models/! Du kan bytte tilbake til original PBR-modell under når som helst.`
+        )
+      )
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        setStatusText(t(lang, 'Cancelled.', 'Avbrutt.'))
+      } else {
+        const msg = err instanceof Error ? err.message : String(err)
+        setErrorText(formatLocalGpuError(msg, lang))
       }
     } finally {
       setIsRunning(false)
@@ -489,14 +1102,341 @@ export const AIChatPanel: React.FC = () => {
     await interruptComfyJob(settings.comfyuiUrl).catch(() => {})
   }
 
+  const handleAutoRig = async (skipVramCheck = false) => {
+    if (rootIds.length === 0) {
+      setErrorText(t(lang, 'Generate or import a 3D mesh first.', 'Lag eller importer en 3D-modell først.'))
+      return
+    }
+    if (activeLocalGpuJob) {
+      setErrorText(
+        t(lang, `GPU is busy with "${activeLocalGpuJob.label}".`, `GPU er opptatt med "${activeLocalGpuJob.label}".`)
+      )
+      return
+    }
+    if (!skipVramCheck) {
+      const ok = await runWithVramCheck(
+        'comfy-rig',
+        `Auto-Rig (${rigMode === 'mia' ? 'MIA' : 'UniRig'})`,
+        () => void handleAutoRig(true)
+      )
+      if (!ok) return
+    }
+
+    setErrorText(null)
+    setActivityLog([])
+    pushLog(t(lang, 'Starting Auto-Rig job...', 'Starter Auto-Rig-jobb...'))
+    setJobPercent(8)
+    setIsRunning(true)
+    const abort = new AbortController()
+    abortRef.current = abort
+
+    try {
+      await ensureEngineRunning()
+      await prepareVRAMForLocalJob({
+        jobType: 'comfy-rig',
+        comfyuiUrl: settings.comfyuiUrl,
+        onStatus: (txt) => setStatusText(txt)
+      })
+      setActiveLocalGpuJob({
+        source: 'comfy-rig',
+        label: `Auto-Rig (${rigMode === 'mia' ? 'MIA' : 'UniRig'})`,
+        startedAt: Date.now()
+      })
+      setStatusText(t(lang, 'Checking installed ComfyUI rigging nodes...', 'Sjekker installerte rigging-nodes i ComfyUI...'))
+      const availableNodes = await getComfyAvailableNodes(settings.comfyuiUrl)
+
+      const rigTargetFaces = Math.max(50000, Math.min(200000, totalTriangles || 120000))
+      buildAutoRigWorkflow(
+        'check.glb',
+        {
+          mode: rigMode,
+          noFingers: rigNoFingers,
+          useNormal: true,
+          resetToRest: rigResetToRest,
+          targetFaceCount: rigTargetFaces
+        },
+        availableNodes
+      )
+
+      // Prefer uploading the pristine original .glb straight from models/ when unmodified
+      let buffer: ArrayBuffer | null = null
+      const activeRelModel = useEditorStore.getState().phase2Assets.activeModelFile
+      const rootNode = rootIds.length === 1 ? nodes[rootIds[0]] : undefined
+      const api = window.promptrig3d
+      if (
+        activeProjectFolder &&
+        activeRelModel &&
+        /\.glb$/i.test(activeRelModel) &&
+        rootNode &&
+        isIdentityTransform(rootNode.position, rootNode.rotation, rootNode.scale) &&
+        api?.readProjectAsset
+      ) {
+        const filename = activeRelModel.split(/[/\\]/).pop()
+        if (filename) {
+          const readRes = await api.readProjectAsset(activeProjectFolder, 'models', filename).catch(() => null)
+          if (readRes?.success && readRes.data) {
+            buffer = readRes.data
+          }
+        }
+      }
+
+      if (!buffer) {
+        setStatusText(t(lang, 'Exporting current mesh for rigging...', 'Eksporterer modell til rigging...'))
+        buffer = await exportSceneToArrayBuffer(nodes, rootIds, selectedIds, {
+          format: 'glb',
+          pivotBottomCenter: true,
+          selectedOnly: false
+        })
+      }
+
+      const blob = new Blob([buffer], { type: 'model/gltf-binary' })
+      const uploaded = await uploadBinaryToComfyUI(
+        settings.comfyuiUrl,
+        blob,
+        `rig_src_${Date.now()}.glb`,
+        abort.signal,
+        '3d'
+      )
+      const modelFileParam = uploaded.subfolder ? `${uploaded.subfolder}/${uploaded.filename}` : uploaded.filename
+
+      const workflow = buildAutoRigWorkflow(
+        modelFileParam,
+        {
+          mode: rigMode,
+          noFingers: rigNoFingers,
+          useNormal: true,
+          resetToRest: rigResetToRest,
+          targetFaceCount: rigTargetFaces
+        },
+        availableNodes
+      )
+      const clientId = `promptrig-rig-${Date.now()}`
+      const promptId = await queueComfyWorkflow(settings.comfyuiUrl, workflow, clientId, abort.signal)
+      setStatusText(t(lang, 'Building skeleton & skin weights on GPU...', 'Lager skjelett og skin weights på GPU...'))
+      pushLog(t(lang, 'Building skeleton & skin weights on GPU...', 'Lager skjelett og skin weights på GPU...'))
+
+      const outputs = await pollComfyJob(
+        settings.comfyuiUrl,
+        promptId,
+        (p) => {
+          if (typeof p.percent === 'number' && p.percent > 0) setJobPercent(p.percent)
+          const msg = describeRigNode(p.nodeId, p.statusText, p.step, p.totalSteps)
+          setStatusText(msg)
+          pushLog(msg)
+        },
+        abort.signal,
+        clientId
+      )
+
+      const modelOut = outputs.find((o) => /\.(glb|fbx)$/i.test(o.filename)) ?? outputs[0]
+      if (!modelOut) {
+        throw new Error(
+          t(lang, 'Auto-rigging finished without returning a rigged .FBX/.GLB file.', 'Auto-rigging ble ferdig uten rigget .FBX/.GLB-fil.')
+        )
+      }
+
+      const ext = /\.fbx$/i.test(modelOut.filename) ? 'fbx' : 'glb'
+      const { arrayBuffer } = await downloadComfyOutput(settings.comfyuiUrl, modelOut, abort.signal)
+      const savedName = `rigged_${rigMode}_${Date.now()}.${ext}`
+      const sourceParentName =
+        useEditorStore.getState().phase2Assets.activeModelFile?.split(/[/\\]/).pop() ||
+        importedGlbName ||
+        undefined
+      const relModel = await saveModelToProjectFolder(arrayBuffer, savedName)
+      const pbrDonorBuffer =
+        ext === 'fbx'
+          ? (await loadProjectPbrDonorBuffer(savedName, sourceParentName)) ?? buffer
+          : undefined
+      await importGlbBufferToScene(arrayBuffer, savedName, {
+        replaceScene: true,
+        kind: 'rigged',
+        sourceModelFile: relModel,
+        parentModelFile: sourceParentName,
+        pbrDonorBuffer
+      })
+      saveCurrentProject()
+      void refreshProjectModels()
+      setLastLocalComfyJobType('comfy-rig')
+      setJobPercent(100)
+      setStatusText(t(lang, 'Character rigged! Bones are visible in the 3D view.', 'Karakteren er rigget! Skjelettbein vises i 3D-visningen.'))
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        setStatusText(t(lang, 'Cancelled.', 'Avbrutt.'))
+      } else {
+        setErrorText(formatLocalGpuError(err instanceof Error ? err.message : String(err), lang))
+      }
+    } finally {
+      setIsRunning(false)
+      abortRef.current = null
+      setActiveLocalGpuJob(null)
+    }
+  }
+
+  const handleGenerateMotion = async (skipVramCheck = false) => {
+    if (rootIds.length === 0) {
+      setErrorText(t(lang, 'Load or rig a 3D character first.', 'Last eller rigg en 3D-karakter først.'))
+      return
+    }
+    if (activeLocalGpuJob) {
+      setErrorText(
+        t(lang, `GPU is busy with "${activeLocalGpuJob.label}".`, `GPU er opptatt med "${activeLocalGpuJob.label}".`)
+      )
+      return
+    }
+    if (!skipVramCheck) {
+      const ok = await runWithVramCheck(
+        'comfy-anim',
+        `HY-Motion (${motionDuration}s)`,
+        () => void handleGenerateMotion(true)
+      )
+      if (!ok) return
+    }
+
+    setErrorText(null)
+    setActivityLog([])
+    pushLog(t(lang, 'Starting HY-Motion animation job...', 'Starter HY-Motion animasjonsjobb...'))
+    setJobPercent(8)
+    setIsRunning(true)
+    const abort = new AbortController()
+    abortRef.current = abort
+
+    try {
+      await ensureEngineRunning()
+      await prepareVRAMForLocalJob({
+        jobType: 'comfy-anim',
+        comfyuiUrl: settings.comfyuiUrl,
+        onStatus: (txt) => setStatusText(txt)
+      })
+      setActiveLocalGpuJob({
+        source: 'comfy-anim',
+        label: `HY-Motion (${motionDuration}s)`,
+        startedAt: Date.now()
+      })
+      setStatusText(t(lang, 'Checking installed HY-Motion nodes & weights...', 'Sjekker installerte HY-Motion-noder og vekter...'))
+      const [availableNodes, hyModels] = await Promise.all([
+        getComfyAvailableNodes(settings.comfyuiUrl),
+        getComfyHyMotionModels(settings.comfyuiUrl)
+      ])
+      buildMotionWorkflow('check.fbx', motionPrompt, { durationSeconds: motionDuration }, availableNodes)
+
+      const hasDit = hyModels.ditModels.some((m) => /HY-Motion/i.test(m))
+      const clipFile = hyModels.clipModels.find((m) => /clip-vit-large/i.test(m))
+      const llmFile = hyModels.llmModels.find((m) => /qwen3-8b|qwen_3_8b/i.test(m))
+      if (!hasDit || !clipFile || !llmFile) {
+        const missing: string[] = []
+        if (!hasDit) missing.push('HY-Motion-1.0-Lite (latest.ckpt)')
+        if (!clipFile) missing.push('clip-vit-large-patch14.safetensors')
+        if (!llmFile) missing.push('Qwen3-8B_fp8.safetensors')
+        throw new Error(
+          t(
+            lang,
+            `HY-Motion nodes are loaded, but required model weights are missing: ${missing.join(', ')}. Open Settings → remove & re-install "Text → Animation (HY-Motion 1.0 Lite)" to download them (~10.6 GB), then restart ComfyUI.`,
+            `HY-Motion-noder er lastet, men modellvekter mangler: ${missing.join(', ')}. Åpne Innstillinger → fjern og installer «Tekst → Animasjon (HY-Motion 1.0 Lite)» på nytt for å laste ned (~10,6 GB), og start ComfyUI på nytt.`
+          )
+        )
+      }
+
+      const activeRelModel = useEditorStore.getState().phase2Assets.activeModelFile
+      const isActiveFbx = Boolean(activeRelModel && /\.fbx$/i.test(activeRelModel))
+      if (!activeProjectFolder || !isActiveFbx || !activeRelModel) {
+        throw new Error(
+          t(
+            lang,
+            'HY-Motion retargeting requires a rigged .FBX character. Go to Step 4 → run Auto-Rig first (or select a rigged_*.fbx in Saved Versions below).',
+            'HY-Motion retargeting krever en rigget .FBX-karakter. Gå til Steg 4 → kjør Auto-Rig først (eller velg en rigged_*.fbx i Lagrede versjoner under).'
+          )
+        )
+      }
+      const targetFbxPath = `${activeProjectFolder}\\${activeRelModel.replace(/\//g, '\\')}`
+      const ditModel =
+        hyModels.ditModels.find((m) => /lite/i.test(m)) ?? hyModels.ditModels[0] ?? 'HY-Motion-1.0-Lite'
+
+      const workflow = buildMotionWorkflow(
+        targetFbxPath,
+        motionPrompt,
+        {
+          ditModel,
+          clipName: clipFile,
+          llmName: llmFile,
+          durationSeconds: motionDuration,
+          fps: 30,
+          inPlace: motionInPlace,
+          targetPoseType: 'T-Pose'
+        },
+        availableNodes
+      )
+      const clientId = `promptrig-anim-${Date.now()}`
+      const promptId = await queueComfyWorkflow(settings.comfyuiUrl, workflow, clientId, abort.signal)
+      setStatusText(t(lang, 'Generating animation on GPU...', 'Genererer animasjon på GPU...'))
+      pushLog(t(lang, 'Generating animation on GPU...', 'Genererer animasjon på GPU...'))
+
+      const outputs = await pollComfyJob(
+        settings.comfyuiUrl,
+        promptId,
+        (p) => {
+          if (typeof p.percent === 'number' && p.percent > 0) setJobPercent(p.percent)
+          const msg = describeAnimNode(p.nodeId, p.statusText, p.step, p.totalSteps)
+          setStatusText(msg)
+          pushLog(msg)
+        },
+        abort.signal,
+        clientId
+      )
+
+      const modelOut = outputs.find((o) => /\.(fbx|glb)$/i.test(o.filename)) ?? outputs[0]
+      if (!modelOut) {
+        throw new Error(t(lang, 'Animation finished without returning a file.', 'Animasjon ferdig uten resultatfil.'))
+      }
+
+      const ext = /\.glb$/i.test(modelOut.filename) ? 'glb' : 'fbx'
+      const { arrayBuffer } = await downloadComfyOutput(settings.comfyuiUrl, modelOut, abort.signal)
+      const savedName = `anim_${Date.now()}.${ext}`
+      const sourceParentName =
+        useEditorStore.getState().phase2Assets.activeModelFile?.split(/[/\\]/).pop() ||
+        importedGlbName ||
+        undefined
+      const relModel = await saveModelToProjectFolder(arrayBuffer, savedName)
+      const pbrDonorBuffer = await loadProjectPbrDonorBuffer(savedName, sourceParentName)
+      await importGlbBufferToScene(arrayBuffer, savedName, {
+        replaceScene: true,
+        kind: 'rigged',
+        sourceModelFile: relModel,
+        parentModelFile: sourceParentName,
+        pbrDonorBuffer
+      })
+      saveCurrentProject()
+      void refreshProjectModels()
+      setLastLocalComfyJobType('comfy-anim')
+      setJobPercent(100)
+      setStatusText(t(lang, 'Animation ready! Use the player bar in the 3D viewport.', 'Animasjon klar! Bruk avspilleren nederst i 3D-visningen.'))
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        setStatusText(t(lang, 'Cancelled.', 'Avbrutt.'))
+      } else {
+        setErrorText(formatLocalGpuError(err instanceof Error ? err.message : String(err), lang))
+      }
+    } finally {
+      setIsRunning(false)
+      abortRef.current = null
+      setActiveLocalGpuJob(null)
+    }
+  }
+
   const handleImportGlb = async (file: File) => {
     try {
       const buf = await file.arrayBuffer()
       const safeName = `imported_${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]+/g, '_')}`
       const relModel = await saveModelToProjectFolder(buf, safeName)
-      await importGlbBufferToScene(buf, file.name, { sourceModelFile: relModel })
+      const pbrDonorBuffer = await loadProjectPbrDonorBuffer(safeName)
+      const shouldReplace = pipelineStage === 'rigging' || pipelineStage === 'animation'
+      await importGlbBufferToScene(buf, safeName, {
+        replaceScene: shouldReplace,
+        sourceModelFile: relModel,
+        pbrDonorBuffer
+      })
       saveCurrentProject()
-      setStatusText(`Imported ${file.name}`)
+      void refreshProjectModels()
+      setStatusText(t(lang, `Imported ${file.name}`, `Importerte ${file.name}`))
       setErrorText(null)
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : String(err))
@@ -508,10 +1448,14 @@ export const AIChatPanel: React.FC = () => {
   const direct3dInstalled = installedPacks.has('refiner-direct3dv3')
   const miaInstalled = installedPacks.has('rig-mia')
   const hymotionInstalled = installedPacks.has('anim-hymotion')
+  const nodeCaps = detectComfyNodeCapabilities(liveComfyNodes)
+  const isActiveModelLod = Boolean(importedGlbName && /^lod_/i.test(importedGlbName))
+  const latestOriginalPbrModel = projectModels.find(isOriginalPbrGlb) ?? null
+  const riggedMeta = Object.values(nodes).find((n) => (n.boneCount ?? 0) > 0)
+  const animNode = Object.values(nodes).find((n) => (n.animationClips?.length ?? 0) > 0)
 
   return (
     <aside className="w-[340px] shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col h-full min-h-0">
-      {/* Compact panel header */}
       <div className="h-10 px-3 border-b border-slate-800 flex items-center justify-between shrink-0 bg-slate-950/60">
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
@@ -523,651 +1467,333 @@ export const AIChatPanel: React.FC = () => {
           type="button"
           onClick={() => setSettingsModalOpen(true)}
           className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 transition"
-          title="Local Models & GPU Settings"
+          title={t(lang, 'Local Models & GPU Settings', 'Lokale modeller og GPU-innstillinger')}
         >
           <Settings className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      {/* Step 1: 2D Concept */}
+      <input
+        ref={glbInputRef}
+        type="file"
+        accept=".glb,.gltf,.fbx"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          if (file) void handleImportGlb(file)
+          e.target.value = ''
+        }}
+      />
+
       {pipelineStage === 'concept_2d' && <Concept2DPanel />}
 
-      {/* Step 2: 3D Mesh (Trellis 2 + Hi3D v1.0) */}
       {pipelineStage === 'mesh_3d' && (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <StepGuideCard
-            step={2}
-            title={t(lang, 'Generate 3D Mesh & PBR', 'Lag 3D-modell & PBR')}
-            description={t(
-              lang,
-              'Turn your Step 1 reference image into a solid 3D mesh with full 2048px PBR textures using TRELLIS.2.',
-              'Gjør om referansebildet fra Steg 1 til en solid 3D-modell med fulle 2048px PBR-teksturer med TRELLIS.2.'
-            )}
-            tips={[
-              t(lang, 'Game (120k) gives the best balance for game engines.', 'Game (120k) gir best balanse for spillmotorer.'),
-              t(lang, 'Keep Solid Remesh enabled to prevent holes and missing limbs.', 'Behold Solid Remesh på for å hindre hull og manglende lemmer.')
-            ]}
-            statusLabel={
-              importedGlbName
-                ? t(lang, 'Mesh ready', 'Modell klar')
-                : referenceImage
-                ? t(lang, 'Ready to run', 'Klar til kjøring')
-                : t(lang, 'Needs Step 1 image', 'Trenger bilde fra Steg 1')
-            }
-            ready={Boolean(importedGlbName) || rootIds.length > 0}
-            nextLabel={t(lang, 'Next: Topology & Export', 'Neste: Topologi & Eksport')}
-            onNext={() => setPipelineStage('texture_topo')}
-          />
+        <Step2MeshPanel
+          lang={lang}
+          assetGoal={assetGoal}
+          applyAssetGoalPreset={applyAssetGoalPreset}
+          referenceImage={referenceImage}
+          importedGlbName={importedGlbName}
+          rootIdsCount={rootIds.length}
+          baseMeshModel={baseMeshModel}
+          setBaseMeshModel={setBaseMeshModel}
+          trellisPreset={trellisPreset}
+          setTrellisPreset={setTrellisPreset}
+          targetTriangles={targetTriangles}
+          setTargetTriangles={setTargetTriangles}
+          shapeSteps={shapeSteps}
+          setShapeSteps={setShapeSteps}
+          textureResolution={textureResolution}
+          setTextureResolution={setTextureResolution}
+          pixal3dFov={pixal3dFov}
+          setPixal3dFov={setPixal3dFov}
+          bakePbrUv={bakePbrUv}
+          setBakePbrUv={setBakePbrUv}
+          bakeNormalAndAo={bakeNormalAndAo}
+          setBakeNormalAndAo={setBakeNormalAndAo}
+          useRemeshSolid={useRemeshSolid}
+          setUseRemeshSolid={setUseRemeshSolid}
+          useDirect3DV3Inline={useDirect3DV3Inline}
+          setUseDirect3DV3Inline={setUseDirect3DV3Inline}
+          remeshResolution={remeshResolution}
+          setRemeshResolution={setRemeshResolution}
+          showAdvanced3D={showAdvanced3D}
+          setShowAdvanced3D={setShowAdvanced3D}
+          seedMode={seedMode}
+          setSeedMode={setSeedMode}
+          fixedSeed={fixedSeed}
+          setFixedSeed={setFixedSeed}
+          lastUsedSeed={lastUsedSeed}
+          hi3dResolution={hi3dResolution}
+          onChangeHi3dResolution={(r) => {
+            setHi3dResolution(r)
+            updateSettings({ hi3dResolution: r })
+          }}
+          hi3dDecimate={hi3dDecimate}
+          setHi3dDecimate={setHi3dDecimate}
+          pixal3dInstalled={pixal3dInstalled}
+          trellisInstalled={trellisInstalled}
+          direct3dInstalled={direct3dInstalled}
+          isRunning={isRunning}
+          isRestartingEngine={isRestartingEngine}
+          statusText={statusText}
+          jobPercent={jobPercent}
+          activityLog={activityLog}
+          errorText={errorText}
+          projectModels={projectModels}
+          loadingModelFile={loadingModelFile}
+          onOpenSettings={() => setSettingsModalOpen(true)}
+          onNextStep={() => setPipelineStage('texture_topo')}
+          onGenerateBase={() => void handleGenerateTrellis()}
+          onOpenGlbImport={() => glbInputRef.current?.click()}
+          onRefineDirect3DV3={() => void handleRefineDirect3DV3()}
+          onCancel={() => void handleCancel()}
+          onRestartEngine={() => void handleRestartEngine()}
+          onLoadProjectModel={(f) => void handleLoadProjectModel(f)}
+          onDeleteProjectModel={(f) => void handleDeleteProjectModel(f)}
+        />
+      )}
 
-          {/* Trellis 2 base generator */}
-          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-slate-100 flex items-center gap-1.5">
-                <Box className="w-3.5 h-3.5 text-sky-400" />
-                {t(lang, '1. Base Mesh (Image → 3D)', '1. Base-modell (Bilde → 3D)')}
-              </span>
-              {!pixal3dInstalled && !trellisInstalled && (
-                <button
-                  type="button"
-                  onClick={() => setSettingsModalOpen(true)}
-                  className="text-[10px] text-amber-300 underline"
-                >
-                  {t(lang, 'Install', 'Installer')}
-                </button>
-              )}
-            </div>
+      {pipelineStage === 'texture_topo' && (
+        <Step3TopoPanel
+          lang={lang}
+          totalTriangles={totalTriangles}
+          rootIdsCount={rootIds.length}
+          gameReadiness={gameReadiness}
+          isActiveModelLod={isActiveModelLod}
+          latestOriginalPbrModel={latestOriginalPbrModel}
+          lodTargetTriangles={lodTargetTriangles}
+          setLodTargetTriangles={setLodTargetTriangles}
+          lodFillHoles={lodFillHoles}
+          setLodFillHoles={setLodFillHoles}
+          isRunning={isRunning}
+          statusText={statusText}
+          jobPercent={jobPercent}
+          activityLog={activityLog}
+          errorText={errorText}
+          projectModels={projectModels}
+          importedGlbName={importedGlbName}
+          loadingModelFile={loadingModelFile}
+          onNextStep={() => setPipelineStage('rigging')}
+          onExport={() => setExportModalOpen(true, 'glb')}
+          onOptimizeMesh={() => void handleOptimizeMesh()}
+          onCancel={() => void handleCancel()}
+          onLoadProjectModel={(f) => void handleLoadProjectModel(f)}
+          onDeleteProjectModel={(f) => void handleDeleteProjectModel(f)}
+        />
+      )}
 
-            {/* Base Model Selector: Pixal3D (Primary) vs TRELLIS.2 (Optional) */}
-            <div className="grid grid-cols-2 gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  if (pixal3dInstalled) {
-                    setBaseMeshModel('pixal3d')
-                  } else {
-                    setSettingsModalOpen(true)
-                  }
-                }}
-                className={`py-1.5 px-2 rounded text-[10px] font-semibold border transition text-left ${
-                  baseMeshModel === 'pixal3d'
-                    ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
-                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span>Pixal3D</span>
-                  {!pixal3dInstalled && (
-                    <span className="text-[8px] text-amber-300 font-normal">8.2 GB</span>
-                  )}
-                </div>
-                <div className="text-[8px] font-normal opacity-80">
-                  {pixal3dInstalled
-                    ? t(lang, 'Default · Best faces!', 'Standard · Best ansikt!')
-                    : t(lang, 'Install primary model', 'Installer hovedmodell')}
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (trellisInstalled) {
-                    setBaseMeshModel('trellis2')
-                  } else {
-                    setSettingsModalOpen(true)
-                  }
-                }}
-                className={`py-1.5 px-2 rounded text-[10px] font-semibold border transition text-left ${
-                  baseMeshModel === 'trellis2'
-                    ? 'bg-sky-600/25 border-sky-500 text-sky-200'
-                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span>TRELLIS.2</span>
-                  {!trellisInstalled && (
-                    <span className="text-[8px] text-slate-400 font-normal">opt.</span>
-                  )}
-                </div>
-                <div className="text-[8px] font-normal opacity-80">
-                  {trellisInstalled
-                    ? t(lang, 'Optional alternative', 'Valgfritt alternativ')
-                    : t(lang, 'Optional (not installed)', 'Valgfri (ikke installert)')}
-                </div>
-              </button>
-            </div>
+      {pipelineStage === 'rigging' && (
+        <Step4RigPanel
+          lang={lang}
+          boneCount={riggedMeta?.boneCount ?? 0}
+          rootIdsCount={rootIds.length}
+          miaInstalled={miaInstalled}
+          nodeCaps={nodeCaps}
+          rigMode={rigMode}
+          setRigMode={setRigMode}
+          rigNoFingers={rigNoFingers}
+          setRigNoFingers={setRigNoFingers}
+          rigResetToRest={rigResetToRest}
+          setRigResetToRest={setRigResetToRest}
+          isRunning={isRunning}
+          isRestartingEngine={isRestartingEngine}
+          statusText={statusText}
+          jobPercent={jobPercent}
+          activityLog={activityLog}
+          errorText={errorText}
+          projectModels={projectModels}
+          importedGlbName={importedGlbName}
+          loadingModelFile={loadingModelFile}
+          onOpenSettings={() => setSettingsModalOpen(true)}
+          onNextStep={() => setPipelineStage('animation')}
+          onAutoRig={() => void handleAutoRig()}
+          onExportGlb={() => setExportModalOpen(true, 'glb')}
+          onImportRig={() => glbInputRef.current?.click()}
+          onCancel={() => void handleCancel()}
+          onRestartEngine={() => void handleRestartEngine()}
+          onLoadProjectModel={(f) => void handleLoadProjectModel(f)}
+          onDeleteProjectModel={(f) => void handleDeleteProjectModel(f)}
+        />
+      )}
 
-            <div className="grid grid-cols-3 gap-1">
-              {(['fast', 'game-ready', 'max-detail'] as TrellisPreset[]).map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => {
-                    setTrellisPreset(preset)
-                    if (preset === 'fast') {
-                      setTargetTriangles(50000)
-                      setRemeshResolution(512)
-                      setShapeSteps(12)
-                      setTextureResolution(2048)
-                    } else if (preset === 'max-detail') {
-                      setTargetTriangles(500000)
-                      setRemeshResolution(768)
-                      setShapeSteps(36)
-                      setTextureResolution(4096)
-                    } else {
-                      setTargetTriangles(120000)
-                      setRemeshResolution(512)
-                      setShapeSteps(24)
-                      setTextureResolution(2048)
-                    }
-                  }}
-                  className={`py-1.5 px-1 rounded text-[10px] font-medium border transition ${
-                    trellisPreset === preset
-                      ? 'bg-sky-600/25 border-sky-500 text-sky-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {preset === 'fast' ? 'Fast (50k · No Tex)' : preset === 'game-ready' ? 'Game (120k)' : 'Hero (500k)'}
-                </button>
-              ))}
-            </div>
+      {pipelineStage === 'animation' && (
+        <Step5AnimPanel
+          lang={lang}
+          clipCount={animNode?.animationClips?.length ?? 0}
+          rootIdsCount={rootIds.length}
+          hymotionInstalled={hymotionInstalled}
+          hymotionNodesLoaded={nodeCaps.hasHyMotion}
+          motionPrompt={motionPrompt}
+          setMotionPrompt={setMotionPrompt}
+          motionDuration={motionDuration}
+          setMotionDuration={setMotionDuration}
+          motionInPlace={motionInPlace}
+          setMotionInPlace={setMotionInPlace}
+          isRunning={isRunning}
+          isRestartingEngine={isRestartingEngine}
+          statusText={statusText}
+          jobPercent={jobPercent}
+          activityLog={activityLog}
+          errorText={errorText}
+          projectModels={projectModels}
+          importedGlbName={importedGlbName}
+          loadingModelFile={loadingModelFile}
+          onOpenSettings={() => setSettingsModalOpen(true)}
+          onGenerateMotion={() => void handleGenerateMotion()}
+          onImportAnim={() => glbInputRef.current?.click()}
+          onExportGlb={() => setExportModalOpen(true, 'glb')}
+          onCancel={() => void handleCancel()}
+          onRestartEngine={() => void handleRestartEngine()}
+          onLoadProjectModel={(f) => void handleLoadProjectModel(f)}
+          onDeleteProjectModel={(f) => void handleDeleteProjectModel(f)}
+        />
+      )}
+      {deleteDialog && (() => {
+        const targetBadge = getDeleteBadge(getModelKind(deleteDialog.target))
+        const totalToDelete = deleteDialog.includeDerived ? 1 + deleteDialog.derived.length : 1
+        const showDonorWarning =
+          !deleteDialog.includeDerived &&
+          getModelKind(deleteDialog.target) === 'base' &&
+          deleteDialog.derived.some((f) => /\.fbx$/i.test(f))
 
-            <div className="space-y-1.5">
-              <label className="flex items-center gap-2 text-[10px] text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={useRemeshSolid}
-                  onChange={(e) => setUseRemeshSolid(e.target.checked)}
-                  className="accent-sky-500"
-                />
-                {t(
-                  lang,
-                  'Watertight Solid Remesh before Decimate (prevents holes & missing limbs)',
-                  'Tett Solid Remesh før Decimate (hindrer hull og manglende lemmer)'
-                )}
-              </label>
-              {trellisPreset === 'fast' ? (
-                <p className="text-[9px] text-amber-300/85 pl-1">
-                  {t(
-                    lang,
-                    'Fast preview outputs untextured geometry only. Choose Game or Hero for full 2K/4K PBR textures.',
-                    'Fast gir kun geometri uten teksturer. Velg Game eller Hero for full 2K/4K PBR-tekstur.'
-                  )}
-                </p>
-              ) : (
-                <>
-                  {direct3dInstalled && (
-                    <label className="flex items-center gap-2 text-[10px] text-indigo-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={useDirect3DV3Inline}
-                        onChange={(e) => setUseDirect3DV3Inline(e.target.checked)}
-                        className="accent-indigo-500"
-                      />
-                      {t(
-                        lang,
-                        'Experimental: Direct3D-V3 1.1 INT8 (best for hard armor; may distort beard/face on color photos)',
-                        'Eksperimentell: Direct3D-V3 1.1 INT8 (best for hard rustning; kan gi klumper på ansikt/skjegg fra fargefoto)'
-                      )}
-                    </label>
-                  )}
-                  <label className="flex items-center gap-2 text-[10px] text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={bakePbrUv}
-                      onChange={(e) => setBakePbrUv(e.target.checked)}
-                      className="accent-sky-500"
-                    />
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => {
+              if (!deleteDialog.isDeleting) setDeleteDialog(null)
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 shadow-2xl p-4 space-y-3 text-xs text-slate-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-2.5">
+                <div className="p-2 rounded-lg bg-rose-950/70 border border-rose-700/60 text-rose-300 shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    {t(lang, 'Delete 3D model?', 'Slette 3D-modell?')}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
                     {t(
                       lang,
-                      `Bake ${textureResolution}px UV PBR Texture (albedo + metallic + roughness)`,
-                      `Bake ${textureResolution}px UV PBR-tekstur (farge + metallic + roughness)`
+                      'Files are permanently removed from models/ in this project.',
+                      'Filene slettes permanent fra models/-mappen i dette prosjektet.'
                     )}
-                  </label>
-                  {bakePbrUv && (
-                    <label className="flex items-center gap-2 text-[10px] text-slate-300 cursor-pointer pl-4">
-                      <input
-                        type="checkbox"
-                        checked={bakeNormalAndAo}
-                        onChange={(e) => setBakeNormalAndAo(e.target.checked)}
-                        className="accent-sky-500"
-                      />
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-2 flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] text-slate-100 truncate">
+                  {deleteDialog.target}
+                </span>
+                <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${targetBadge.className}`}>
+                  {targetBadge.label}
+                </span>
+              </div>
+
+              {deleteDialog.derived.length > 0 && (
+                <div className="rounded-lg border border-rose-800/60 bg-rose-950/25 p-2.5 space-y-2">
+                  <label className="flex items-start gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={deleteDialog.includeDerived}
+                      disabled={deleteDialog.isDeleting}
+                      onChange={(e) =>
+                        setDeleteDialog((prev) =>
+                          prev ? { ...prev, includeDerived: e.target.checked } : null
+                        )
+                      }
+                      className="mt-0.5 accent-rose-500"
+                    />
+                    <span className="text-[11px] font-medium text-rose-200 leading-snug">
                       {t(
                         lang,
-                        `Also bake Normal Map (${textureResolution}px) + AO (1024px)`,
-                        `Bake også Normal Map (${textureResolution}px) + AO (1024px)`
+                        `Also delete ${deleteDialog.derived.length} linked file(s) (rigging, animation, LOD)`,
+                        `Slett også ${deleteDialog.derived.length} tilhørende fil(er) (rigging, animasjon, LOD)`
                       )}
-                    </label>
-                  )}
-                </>
-              )}
-            </div>
-
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                disabled={
-                  isRunning ||
-                  !referenceImage ||
-                  (baseMeshModel === 'pixal3d' ? !pixal3dInstalled : !trellisInstalled)
-                }
-                onClick={() => void handleGenerateTrellis()}
-                className="flex-1 py-2 px-3 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition"
-              >
-                {isRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Box className="w-3.5 h-3.5" />}
-                {baseMeshModel === 'pixal3d' && pixal3dInstalled
-                  ? t(lang, 'Generate with Pixal3D', 'Lag med Pixal3D')
-                  : trellisInstalled
-                  ? t(lang, 'Generate with TRELLIS.2', 'Lag med TRELLIS.2')
-                  : t(lang, 'Install TRELLIS.2 first', 'Installer TRELLIS.2 først')}
-              </button>
-
-              <input
-                ref={glbInputRef}
-                type="file"
-                accept=".glb"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0]
-                  if (file) void handleImportGlb(file)
-                  e.target.value = ''
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => glbInputRef.current?.click()}
-                className="px-2.5 py-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] flex items-center gap-1"
-                title="Import existing .GLB mesh"
-              >
-                <Upload className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Direct3D-V3 1.1 INT8 Refiner */}
-          <div className="rounded-lg border border-indigo-900/60 bg-indigo-950/20 p-2.5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-indigo-200 flex items-center gap-1.5">
-                <Wand2 className="w-3.5 h-3.5 text-indigo-400" />
-                {t(lang, '2. Sharpen Geometry (Direct3D-V3 1.1)', '2. Skarp opp geometri (Direct3D-V3 1.1)')}
-              </span>
-              {!direct3dInstalled && (
-                <button
-                  type="button"
-                  onClick={() => setSettingsModalOpen(true)}
-                  className="text-[10px] text-amber-300 underline"
-                >
-                  {t(lang, 'Install (4.5 GB)', 'Installer (4,5 GB)')}
-                </button>
-              )}
-            </div>
-
-            <p className="text-[10px] text-slate-300 leading-relaxed">
-              {t(
-                lang,
-                'Native ComfyUI Direct3D-V3 1.1 INT8 refiner — sharpens faces, buckles, hair, straps, and weapon edges. Tip: install it once and check the inline option above to keep full 2K/4K PBR textures!',
-                'Innebygget Direct3D-V3 1.1 INT8-forfiner — skarper opp ansikt, spenner, hår, belter og våpenkanter. Tips: huk av i boks 1 over for å beholde full 2K/4K PBR-tekstur!'
-              )}
-            </p>
-
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setHi3dResolution('1024')
-                  updateSettings({ hi3dResolution: '1024' })
-                }}
-                className={`p-1.5 rounded text-left border transition ${
-                  hi3dResolution === '1024'
-                    ? 'bg-indigo-600/25 border-indigo-400 text-indigo-100'
-                    : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <div className="text-[10px] font-semibold">1024³ · {t(lang, 'Best Quality', 'Best kvalitet')}</div>
-                <div className="text-[9px] opacity-80">INT8 · 512→1024 (12 GB safe)</div>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setHi3dResolution('512')
-                  updateSettings({ hi3dResolution: '512' })
-                }}
-                className={`p-1.5 rounded text-left border transition ${
-                  hi3dResolution === '512'
-                    ? 'bg-indigo-600/25 border-indigo-400 text-indigo-100'
-                    : 'bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <div className="text-[10px] font-semibold">512³ · {t(lang, 'Fast & Safe', 'Rask & trygg')}</div>
-                <div className="text-[9px] opacity-80">INT8 · 1-stage</div>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowAdvanced3D((v) => !v)}
-              className="flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200"
-            >
-              {showAdvanced3D ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-              {t(lang, 'Advanced', 'Avansert')}
-            </button>
-
-            {showAdvanced3D && (
-              <div className="rounded bg-slate-900/80 border border-slate-800 p-2 space-y-2 text-[10px]">
-                <label className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">{t(lang, 'PBR Texture Size', 'PBR-tekstur')}</span>
-                  <select
-                    value={textureResolution}
-                    onChange={(e) => setTextureResolution(Number(e.target.value) as 2048 | 4096)}
-                    className="rounded bg-slate-950 border border-slate-700 px-2 py-0.5 text-slate-200"
-                  >
-                    <option value={2048}>2048 px (Fast)</option>
-                    <option value={4096}>4096 px (4K Hero)</option>
-                  </select>
-                </label>
-                <label className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">{t(lang, 'Shape Steps', 'Form-steg (Shape)')}</span>
-                  <select
-                    value={shapeSteps}
-                    onChange={(e) => setShapeSteps(Number(e.target.value))}
-                    className="rounded bg-slate-950 border border-slate-700 px-2 py-0.5 text-slate-200"
-                  >
-                    <option value={20}>20 ({t(lang, 'Standard', 'Standard')})</option>
-                    <option value={28}>28 ({t(lang, 'Detailed', 'Detaljert')})</option>
-                    <option value={36}>36 ({t(lang, 'Hero High', 'Hero høy')})</option>
-                    <option value={44}>44 ({t(lang, 'Max', 'Maks')})</option>
-                  </select>
-                </label>
-                <label className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Pixal3D FOV</span>
-                  <select
-                    value={pixal3dFov}
-                    onChange={(e) => setPixal3dFov(Number(e.target.value))}
-                    className="rounded bg-slate-950 border border-slate-700 px-2 py-0.5 text-slate-200"
-                  >
-                    <option value={25}>25° ({t(lang, 'Studio / T-Pose', 'Studio / T-Pose')})</option>
-                    <option value={35}>35° ({t(lang, 'Portrait (Default)', 'Portrett (Standard)')})</option>
-                    <option value={49.13}>49.13° ({t(lang, 'Wide (Original)', 'Vidvinkel (Original)')})</option>
-                  </select>
-                </label>
-                <label className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Remesh Grid</span>
-                  <select
-                    value={remeshResolution}
-                    onChange={(e) => setRemeshResolution(Number(e.target.value) as 512 | 768)}
-                    className="rounded bg-slate-950 border border-slate-700 px-2 py-0.5 text-slate-200"
-                  >
-                    <option value={512}>512 ({t(lang, 'Fast & Clean · 12 GB safe', 'Rask & ren · 12 GB trygg')})</option>
-                    <option value={768}>768 ({t(lang, 'Official Hero Quality', 'Høyest detaljnivå')})</option>
-                  </select>
-                </label>
-                <label className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">{t(lang, 'Target Faces (Decimate)', 'Mål-triangler (Decimate)')}</span>
-                  <input
-                    type="number"
-                    step={10000}
-                    min={10000}
-                    max={700000}
-                    value={targetTriangles}
-                    onChange={(e) => setTargetTriangles(Number(e.target.value))}
-                    className="w-24 rounded bg-slate-950 border border-slate-700 px-2 py-0.5 text-slate-200"
-                  />
-                </label>
-                <label className="flex items-center gap-2 text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={hi3dDecimate}
-                    onChange={(e) => setHi3dDecimate(e.target.checked)}
-                    className="accent-indigo-500"
-                  />
-                  {t(lang, 'Auto-decimate after standalone refine', 'Auto-decimate etter frittstående forfining')}
-                </label>
-                <label className="flex items-center justify-between gap-2 opacity-60">
-                  <span className="text-slate-500">Hi3D Weight (future)</span>
-                  <select
-                    disabled
-                    value={hi3dWeightDtype}
-                    onChange={(e) => setHi3dWeightDtype(e.target.value as Hi3DWeightDtype)}
-                    className="rounded bg-slate-950 border border-slate-800 px-2 py-0.5 text-slate-500"
-                  >
-                    <option value="fp8">fp8</option>
-                    <option value="fp16">fp16</option>
-                  </select>
-                </label>
-              </div>
-            )}
-
-            <button
-              type="button"
-              disabled={isRunning || !direct3dInstalled || !referenceImage || rootIds.length === 0}
-              onClick={() => void handleRefineDirect3DV3()}
-              className="w-full py-2 px-3 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition"
-            >
-              <Wand2 className="w-3.5 h-3.5" />
-              {direct3dInstalled
-                ? t(
-                    lang,
-                    `Refine Clay Only (${hi3dResolution}³ · No Texture)`,
-                    `Forfin kun geometri (${hi3dResolution}³ · Uten farge)`
-                  )
-                : t(
-                    lang,
-                    'Install Direct3D-V3 1.1 in Settings (4.5 GB)',
-                    'Installer Direct3D-V3 1.1 i Innstillinger (4,5 GB)'
-                  )}
-            </button>
-          </div>
-
-          {isRunning && (
-            <div className="space-y-1.5">
-              <div className="flex gap-2">
-                <div className="flex-1 rounded bg-sky-950/60 border border-sky-700/60 px-2.5 py-2 space-y-1.5">
-                  <div className="text-[10px] text-sky-200 flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    <span className="truncate">{statusText}</span>
-                  </div>
-                  <div className="h-1 bg-slate-900 rounded overflow-hidden">
-                    <div
-                      className="h-full bg-sky-400 transition-all duration-300"
-                      style={{ width: `${Math.min(100, Math.max(4, jobPercent))}%` }}
-                    />
+                    </span>
+                  </label>
+                  <div className="max-h-32 overflow-y-auto space-y-1 pl-5">
+                    {deleteDialog.derived.map((file) => {
+                      const b = getDeleteBadge(getModelKind(file))
+                      return (
+                        <div
+                          key={file}
+                          className={`flex items-center justify-between gap-2 px-2 py-1 rounded border text-[10px] ${
+                            deleteDialog.includeDerived
+                              ? 'bg-slate-950/70 border-rose-900/50 text-slate-200'
+                              : 'bg-slate-950/30 border-slate-800/70 text-slate-500 line-through'
+                          }`}
+                        >
+                          <span className="font-mono truncate">{file}</span>
+                          <span className={`text-[8px] font-semibold px-1 py-0.5 rounded border shrink-0 ${b.className}`}>
+                            {b.label}
+                          </span>
+                        </div>
+                      )
+                    })}
                   </div>
                 </div>
+              )}
+
+              {showDonorWarning && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-700/60 bg-amber-950/30 px-2.5 py-2 text-[11px] text-amber-200">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                  <span>
+                    {t(
+                      lang,
+                      'Keeping the .FBX without its .GLB PBR donor reduces material quality when reopened.',
+                      'Hvis du beholder .FBX uten .GLB-donor, mister modellen PBR-kartene når den åpnes igjen.'
+                    )}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => void handleCancel()}
-                  className="px-2.5 rounded bg-rose-950/80 border border-rose-700/60 text-rose-200 text-[10px]"
+                  disabled={deleteDialog.isDeleting}
+                  onClick={() => setDeleteDialog(null)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium disabled:opacity-50 transition"
                 >
                   {t(lang, 'Cancel', 'Avbryt')}
                 </button>
-              </div>
-              {activityLog.length > 0 && (
-                <div className="max-h-28 overflow-y-auto rounded bg-slate-950/90 border border-slate-800 px-2 py-1.5 space-y-0.5 font-mono text-[9px] text-slate-300">
-                  {activityLog.map((entry, idx) => (
-                    <div
-                      key={idx}
-                      className={`flex gap-1.5 ${idx === activityLog.length - 1 ? 'text-sky-300 font-semibold' : 'text-slate-400'}`}
-                    >
-                      <span className="text-slate-600 shrink-0">{entry.time}</span>
-                      <span className="truncate">{entry.text}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {!isRunning && statusText && !errorText && (
-            <p className="text-[10px] text-emerald-300">{statusText}</p>
-          )}
-          {errorText && (
-            <div className="rounded bg-rose-950/60 border border-rose-800/70 px-2.5 py-2 text-[10px] text-rose-200">
-              {errorText}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Step 3: Topology & Export */}
-      {pipelineStage === 'texture_topo' && (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <StepGuideCard
-            step={3}
-            title={t(lang, 'Check Topology & Export', 'Sjekk topologi & Eksporter')}
-            description={t(
-              lang,
-              'Inspect triangle count and silhouette in the 3D viewport. Export a game-ready .GLB or quad-preserving .OBJ for Blender.',
-              'Inspiser antall triangler og silhuett i 3D-visningen. Eksporter spillklar .GLB eller .OBJ (Quads) for Blender.'
-            )}
-            tips={[
-              t(lang, 'Toggle wireframe in the top toolbar to inspect mesh flow.', 'Slå på wireframe øverst for å inspisere mesh-flyt.'),
-              t(lang, 'Exports default to your project exports/ folder.', 'Eksport lagres som standard i prosjektets exports/-mappe.')
-            ]}
-            statusLabel={`${totalTriangles.toLocaleString('en-US')} tris`}
-            ready={rootIds.length > 0}
-            nextLabel={t(lang, 'Next: Auto-Rigging', 'Neste: Auto-Rigging')}
-            onNext={() => setPipelineStage('rigging')}
-          />
-
-          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-100">
-              <Layers className="w-3.5 h-3.5 text-sky-400" />
-              {t(lang, 'Scene Summary', 'Scene-oversikt')}
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-[10px]">
-              <div className="rounded bg-slate-900 border border-slate-800 p-2">
-                <div className="text-slate-500">{t(lang, 'Triangles', 'Triangler')}</div>
-                <div className="text-slate-100 font-mono font-semibold">
-                  {totalTriangles.toLocaleString('en-US')}
-                </div>
-              </div>
-              <div className="rounded bg-slate-900 border border-slate-800 p-2">
-                <div className="text-slate-500">{t(lang, 'Active Mesh', 'Aktiv modell')}</div>
-                <div className="text-slate-100 truncate font-medium">
-                  {importedGlbName ?? (rootIds.length > 0 ? t(lang, 'Scene Mesh', 'Scene-modell') : t(lang, 'None', 'Ingen'))}
-                </div>
+                <button
+                  type="button"
+                  disabled={deleteDialog.isDeleting}
+                  onClick={() => void handleConfirmDeleteModel()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold disabled:opacity-50 transition"
+                >
+                  {deleteDialog.isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {totalToDelete > 1
+                    ? t(lang, `Delete all (${totalToDelete} files)`, `Slett alle (${totalToDelete} filer)`)
+                    : t(lang, 'Delete file', 'Slett fil')}
+                </button>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setExportModalOpen(true, 'glb')}
-              className="w-full py-2 px-3 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {t(lang, 'Export (.GLB / .OBJ Quads / .FBX)', 'Eksporter (.GLB / .OBJ Quads / .FBX)')}
-            </button>
           </div>
-        </div>
-      )}
-
-      {/* Step 4: Rigging (MIA) */}
-      {pipelineStage === 'rigging' && (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <StepGuideCard
-            step={4}
-            title={t(lang, 'Auto-Rig Character (Coming Soon)', 'Auto-Rig Karakter (Kommer snart)')}
-            description={t(
-              lang,
-              'This step is not tested or wired yet. Once Make It Animatable (MIA) custom nodes & weights are installed, it will auto-generate a skeleton and skin weights.',
-              'Dette steget er ikke testet eller koblet opp ennå. Når Make It Animatable (MIA) custom nodes og vekter er på plass, vil det lage skjelett og skin weights automatisk.'
-            )}
-            tips={[
-              t(lang, 'Works best with humanoid characters in an A-pose or T-pose.', 'Fungerer best på humanoide karakterer i A-pose eller T-pose.'),
-              t(lang, 'For now, export your .GLB/.OBJ in Step 3 for rigging in Blender or Mixamo.', 'Eksporter .GLB/.OBJ i Steg 3 for rigging i Blender eller Mixamo enn så lenge.')
-            ]}
-            statusLabel={miaInstalled ? t(lang, 'Pending nodes', 'Venter på nodes') : t(lang, 'Coming soon', 'Kommer snart')}
-            ready={false}
-            nextLabel={t(lang, 'Next: Animation & FBX', 'Neste: Animasjon & FBX')}
-            onNext={() => setPipelineStage('animation')}
-          />
-          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2">
-            <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-200">
-              <Bone className="w-3.5 h-3.5 text-sky-400" />
-              MIA – Make It Animatable
-            </div>
-            <p className="text-[10px] text-slate-400 leading-relaxed">
-              {t(lang, 'Status:', 'Status:')}{' '}
-              {miaInstalled
-                ? t(lang, 'Ready once custom nodes are wired.', 'Klar når custom nodes er koblet opp.')
-                : t(lang, 'Not tested or installed yet.', 'Ikke testet eller installert ennå.')}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                try {
-                  buildAutoRigWorkflow('mesh.glb')
-                } catch (err) {
-                  setErrorText(err instanceof Error ? err.message : String(err))
-                }
-              }}
-              className="w-full py-1.5 px-3 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium"
-            >
-              {t(lang, 'Check Auto-Rig Status', 'Sjekk Auto-Rig-status')}
-            </button>
-            {errorText && (
-              <p className="text-[10px] text-amber-300 bg-amber-950/30 border border-amber-800/60 rounded p-2">
-                {errorText}
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Step 5: Animation (HY-Motion) */}
-      {pipelineStage === 'animation' && (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <StepGuideCard
-            step={5}
-            title={t(lang, 'Animate & Export (Coming Soon)', 'Animasjon & Eksport (Kommer snart)')}
-            description={t(
-              lang,
-              'Text-to-animation (HY-Motion 1.0 Lite) is not tested or wired yet. You can still export your current mesh as .FBX/.GLB below.',
-              'Tekst-til-animasjon (HY-Motion 1.0 Lite) er ikke testet eller koblet opp ennå. Du kan fortsatt eksportere modellen som .FBX/.GLB nedenfor.'
-            )}
-            tips={[
-              t(lang, 'Once enabled, short English prompts like "slow walk cycle" will work best.', 'Når det er aktivert, fungerer korte engelske prompts som "slow walk cycle" best.')
-            ]}
-            statusLabel={hymotionInstalled ? t(lang, 'Pending nodes', 'Venter på nodes') : t(lang, 'Coming soon', 'Kommer snart')}
-            ready={false}
-          />
-          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2">
-            <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-200">
-              <Film className="w-3.5 h-3.5 text-sky-400" />
-              HY-Motion 1.0 Lite
-            </div>
-            <textarea
-              rows={2}
-              value={motionPrompt}
-              onChange={(e) => setMotionPrompt(e.target.value)}
-              className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-100"
-            />
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  try {
-                    buildMotionWorkflow('rigged.glb', motionPrompt)
-                  } catch (err) {
-                    setErrorText(err instanceof Error ? err.message : String(err))
-                  }
-                }}
-                className="flex-1 py-1.5 px-2.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium"
-              >
-                {t(lang, 'Check Motion Status', 'Sjekk animasjonsstatus')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setExportModalOpen(true, 'fbx')}
-                className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
-              >
-                {t(lang, 'Export .FBX', 'Eksporter .FBX')}
-              </button>
-            </div>
-            {errorText && (
-              <p className="text-[10px] text-amber-300 bg-amber-950/30 border border-amber-800/60 rounded p-2">
-                {errorText}
-              </p>
-            )}
-          </div>
-        </div>
+        )
+      })()}
+      {vramWarning && (
+        <VramWarningModal
+          lang={lang}
+          jobLabel={vramWarning.jobLabel}
+          result={vramWarning.result}
+          isChecking={vramWarning.isChecking}
+          onRecheck={() => void handleRecheckVram()}
+          onCancel={() => setVramWarning(null)}
+          onProceed={() => {
+            const fn = vramWarning.action
+            setVramWarning(null)
+            fn()
+          }}
+        />
       )}
     </aside>
   )

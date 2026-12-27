@@ -14,7 +14,6 @@ export type Local3DPackId =
   | 'mesh-trellis2'
   | 'mesh-pixal3d'
   | 'refiner-direct3dv3'
-  | 'refiner-hi3d'
   | 'rig-mia'
   | 'anim-hymotion'
 
@@ -39,6 +38,9 @@ export interface Local3DPackDefinition {
   stepLabel: string
   ownedPaths: string[]
   downloadFiles?: Local3DPackFileSpec[]
+  customNodeRepo?: string
+  customNodeDir?: string
+  postInstallNote?: string
   category: 'core' | 'img2d' | 'mesh' | 'refiner' | 'rig' | 'anim'
 }
 
@@ -178,37 +180,15 @@ export const LOCAL_3D_PACKS: Local3DPackDefinition[] = [
     category: 'mesh'
   },
   {
-    id: 'img2d-birefnet',
-    title: 'AI Background Removal (BiRefNet)',
-    description:
-      'Cleanly cuts out characters, shadows, and gaps between legs without eating shiny armor or gray skin.',
-    technicalName: 'BiRefNet (Native ComfyUI nodes) · ~0.44 GB',
-    estimatedSizeGb: 0.44,
-    vramRequiredGb: 2.0,
-    requiresCore: true,
-    requirement: 'recommended',
-    installable: true,
-    stepLabel: 'Step 1 & 2',
-    ownedPaths: ['ComfyUI/models/background_removal/birefnet.safetensors'],
-    downloadFiles: [
-      {
-        url: 'https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors',
-        relativePath: 'ComfyUI/models/background_removal/birefnet.safetensors',
-        approxMb: 444
-      }
-    ],
-    category: 'img2d'
-  },
-  {
     id: 'img2d-zimage',
     title: '2D Concept Generator (Z-Image-Turbo)',
     description:
-      'Optional. Generates and edits 2D concept images locally from English text prompts. Skip if you import your own artwork or renders.',
+      'Recommended. Generates and edits 2D concept images locally from English text prompts. Skip if you import your own artwork or renders.',
     technicalName: 'Z-Image-Turbo (INT8 + Qwen3-4B FP8) · ComfyUI',
     estimatedSizeGb: 11.3,
     vramRequiredGb: 8.0,
     requiresCore: true,
-    requirement: 'optional',
+    requirement: 'recommended',
     installable: true,
     stepLabel: 'Step 1',
     ownedPaths: [
@@ -231,6 +211,28 @@ export const LOCAL_3D_PACKS: Local3DPackDefinition[] = [
         url: 'https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors',
         relativePath: 'ComfyUI/models/vae/ae.safetensors',
         approxMb: 320
+      }
+    ],
+    category: 'img2d'
+  },
+  {
+    id: 'img2d-birefnet',
+    title: 'AI Background Removal (BiRefNet)',
+    description:
+      'Cleanly cuts out characters, shadows, and gaps between legs without eating shiny armor or gray skin.',
+    technicalName: 'BiRefNet (Native ComfyUI nodes) · ~0.44 GB',
+    estimatedSizeGb: 0.44,
+    vramRequiredGb: 2.0,
+    requiresCore: true,
+    requirement: 'recommended',
+    installable: true,
+    stepLabel: 'Step 1 & 2',
+    ownedPaths: ['ComfyUI/models/background_removal/birefnet.safetensors'],
+    downloadFiles: [
+      {
+        url: 'https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors',
+        relativePath: 'ComfyUI/models/background_removal/birefnet.safetensors',
+        approxMb: 444
       }
     ],
     category: 'img2d'
@@ -272,67 +274,61 @@ export const LOCAL_3D_PACKS: Local3DPackDefinition[] = [
     category: 'refiner'
   },
   {
-    id: 'refiner-hi3d',
-    title: 'Hi3D v1.0 Geometry Refiner',
-    description:
-      'Multi-pass Sparc3D refiner that sharpens fine geometry on a base mesh. Pending ComfyUI custom node integration (Aero-Ex-ComfyUI-Hi3D).',
-    technicalName: 'Hi3D v1.0 (Sparc3D) · Pending custom nodes',
-    estimatedSizeGb: 7.8,
-    vramRequiredGb: 9.0,
-    requiresCore: true,
-    requirement: 'coming_soon',
-    installable: false,
-    stepLabel: 'Step 2/3',
-    ownedPaths: [
-      'ComfyUI/models/diffusion_models/hi3d/hi3d_transformer_512.safetensors',
-      'ComfyUI/models/diffusion_models/hi3d/hi3d_transformer_1024.safetensors',
-      'ComfyUI/models/vae/hi3d/hi3d_sparse_vae.safetensors'
-    ],
-    downloadFiles: [
-      {
-        url: 'https://huggingface.co/hi3d-official/Hi3Dv1.0/resolve/main/transformer_512/model.safetensors',
-        relativePath: 'ComfyUI/models/diffusion_models/hi3d/hi3d_transformer_512.safetensors',
-        approxMb: 3700
-      },
-      {
-        url: 'https://huggingface.co/hi3d-official/Hi3Dv1.0/resolve/main/transformer_1024/model.safetensors',
-        relativePath: 'ComfyUI/models/diffusion_models/hi3d/hi3d_transformer_1024.safetensors',
-        approxMb: 3700
-      },
-      {
-        url: 'https://huggingface.co/hi3d-official/Hi3Dv1.0/resolve/main/vae/model.safetensors',
-        relativePath: 'ComfyUI/models/vae/hi3d/hi3d_sparse_vae.safetensors',
-        approxMb: 420
-      }
-    ],
-    category: 'refiner'
-  },
-  {
     id: 'rig-mia',
-    title: 'Auto-Rigging (MIA – Make It Animatable)',
-    description: 'Automatically places a skeleton and skin weights inside a character mesh. Not tested or wired yet.',
-    technicalName: 'MIA – Make It Animatable · Coming soon',
+    title: 'Auto-Rigging (UniRig + MIA)',
+    description:
+      'Automatically adds a game-ready skeleton & skin weights to characters and creatures (MIA for humanoids, UniRig for creatures). Installs ComfyUI-UniRig custom node.',
+    technicalName: 'ComfyUI-UniRig (MIA + UniRig) · Git + Python',
     estimatedSizeGb: 2.8,
     vramRequiredGb: 6.0,
     requiresCore: true,
-    requirement: 'coming_soon',
-    installable: false,
+    requirement: 'recommended',
+    installable: true,
     stepLabel: 'Step 4',
-    ownedPaths: ['ComfyUI/custom_nodes/ComfyUI-MIA', 'ComfyUI/models/mia'],
+    customNodeRepo: 'https://github.com/PozzettiAndrea/ComfyUI-UniRig.git',
+    customNodeDir: 'ComfyUI-UniRig',
+    postInstallNote: 'Restart ComfyUI to load UniRig / MIA nodes.',
+    ownedPaths: ['ComfyUI/custom_nodes/ComfyUI-UniRig'],
     category: 'rig'
   },
   {
     id: 'anim-hymotion',
     title: 'Text → Animation (HY-Motion 1.0 Lite)',
-    description: 'Generates walk, idle, and attack animations from simple English text. Not tested or wired yet.',
-    technicalName: 'HY-Motion 1.0 Lite · Coming soon',
-    estimatedSizeGb: 3.4,
-    vramRequiredGb: 7.0,
+    description:
+      'Generates walk, idle, and combat animations from simple English text with Mixamo/UniRig retargeting. Installs ComfyUI-HyMotion custom node + Lite model weights (CLIP-L + Qwen3-8B FP8).',
+    technicalName: 'ComfyUI-HyMotion (HY-Motion 1.0 Lite + CLIP-L + Qwen3-8B FP8)',
+    estimatedSizeGb: 10.6,
+    vramRequiredGb: 8.0,
     requiresCore: true,
     requirement: 'coming_soon',
     installable: false,
     stepLabel: 'Step 5',
-    ownedPaths: ['ComfyUI/custom_nodes/ComfyUI-HYMotion', 'ComfyUI/models/hymotion'],
+    customNodeRepo: 'https://github.com/Aero-Ex/ComfyUI-HyMotion.git',
+    customNodeDir: 'ComfyUI-HyMotion',
+    postInstallNote: 'Restart ComfyUI to load HY-Motion nodes & weights.',
+    ownedPaths: [
+      'ComfyUI/custom_nodes/ComfyUI-HyMotion',
+      'ComfyUI/models/hymotion/HY-Motion-1.0-Lite/latest.ckpt',
+      'ComfyUI/models/text_encoders/clip-vit-large-patch14.safetensors',
+      'ComfyUI/models/text_encoders/Qwen3-8B_fp8.safetensors'
+    ],
+    downloadFiles: [
+      {
+        url: 'https://huggingface.co/SumitMathur8956/Hy-Motion1.0/resolve/main/hymotion/HY-Motion-1.0-Lite/latest.ckpt',
+        relativePath: 'ComfyUI/models/hymotion/HY-Motion-1.0-Lite/latest.ckpt',
+        approxMb: 1850
+      },
+      {
+        url: 'https://huggingface.co/SumitMathur8956/Hy-Motion1.0/resolve/main/text_encoders/clip-vit-large-patch14.safetensors',
+        relativePath: 'ComfyUI/models/text_encoders/clip-vit-large-patch14.safetensors',
+        approxMb: 1710
+      },
+      {
+        url: 'https://huggingface.co/SumitMathur8956/Hy-Motion1.0/resolve/main/text_encoders/Qwen3-8B_fp8.safetensors',
+        relativePath: 'ComfyUI/models/text_encoders/Qwen3-8B_fp8.safetensors',
+        approxMb: 8190
+      }
+    ],
     category: 'anim'
   }
 ]
@@ -342,11 +338,35 @@ const INSTALLED_PACKS_FILE = 'installed-packs.json'
 const MIN_REAL_PACK_BYTES = 10 * 1024 * 1024 // 10 MB minimum to avoid 0.00 GB false positives
 
 let managedComfyProcess: ChildProcess | null = null
+let managedComfyPort = 8188
+let managedByApp = false
 let intentionalComfyStop = false
+let startingComfyPromise: Promise<{ success: boolean; running: boolean; external?: boolean; error?: string }> | null = null
+
+export function getManagedComfyPid(): number | null {
+  return managedComfyProcess && managedComfyProcess.exitCode === null && typeof managedComfyProcess.pid === 'number'
+    ? managedComfyProcess.pid
+    : null
+}
+
+function parseComfyPort(comfyuiUrl?: string): number {
+  if (!comfyuiUrl) return 8188
+  try {
+    const u = new URL(comfyuiUrl)
+    const p = Number(u.port)
+    if (Number.isFinite(p) && p > 0 && p < 65536) return p
+    return u.protocol === 'https:' ? 443 : 80
+  } catch {
+    return 8188
+  }
+}
 let lastComfyExitError: string | null = null
 const comfyLogLines: string[] = []
 const MAX_COMFY_LOG_LINES = 80
 const activeInstallControllers = new Map<Local3DPackId, AbortController>()
+const activeInstallPromises = new Map<Local3DPackId, Promise<{ success: boolean; error?: string }>>()
+let manifestWriteChain: Promise<void> = Promise.resolve()
+let manifestWriteSeq = 0
 
 function appendComfyLog(chunk: Buffer | string, prefix = ''): void {
   const text = chunk.toString('utf-8')
@@ -499,11 +519,47 @@ async function writeInstalledPacksManifest(
   rootDir: string,
   packs: Record<string, InstalledLocal3DPack>
 ): Promise<void> {
-  await fs.mkdir(rootDir, { recursive: true })
-  const tempPath = path.join(rootDir, `${INSTALLED_PACKS_FILE}.part`)
-  const finalPath = path.join(rootDir, INSTALLED_PACKS_FILE)
-  await fs.writeFile(tempPath, JSON.stringify({ packs }, null, 2), 'utf-8')
-  await fs.rename(tempPath, finalPath)
+  const op = async () => {
+    await fs.mkdir(rootDir, { recursive: true })
+    const tempPath = path.join(rootDir, `${INSTALLED_PACKS_FILE}.${process.pid}.${++manifestWriteSeq}.part`)
+    const finalPath = path.join(rootDir, INSTALLED_PACKS_FILE)
+    try {
+      await fs.writeFile(tempPath, JSON.stringify({ packs }, null, 2), 'utf-8')
+      await fs.rename(tempPath, finalPath)
+    } catch (err) {
+      await fs.rm(tempPath, { force: true }).catch(() => {})
+      throw err
+    }
+  }
+  const next = manifestWriteChain.then(op, op)
+  manifestWriteChain = next.catch(() => {})
+  return next
+}
+
+async function updateInstalledPacksManifest(
+  rootDir: string,
+  updater: (manifest: Record<string, InstalledLocal3DPack>) => void
+): Promise<Record<string, InstalledLocal3DPack>> {
+  let result: Record<string, InstalledLocal3DPack> = {}
+  const op = async () => {
+    await fs.mkdir(rootDir, { recursive: true })
+    const current = await readInstalledPacksManifest(rootDir)
+    updater(current)
+    result = current
+    const tempPath = path.join(rootDir, `${INSTALLED_PACKS_FILE}.${process.pid}.${++manifestWriteSeq}.part`)
+    const finalPath = path.join(rootDir, INSTALLED_PACKS_FILE)
+    try {
+      await fs.writeFile(tempPath, JSON.stringify({ packs: current }, null, 2), 'utf-8')
+      await fs.rename(tempPath, finalPath)
+    } catch (err) {
+      await fs.rm(tempPath, { force: true }).catch(() => {})
+      throw err
+    }
+  }
+  const next = manifestWriteChain.then(op, op)
+  manifestWriteChain = next.catch(() => {})
+  await next
+  return result
 }
 
 async function getDiskFreeGb(targetDir: string): Promise<number | null> {
@@ -526,6 +582,11 @@ function sendInstallProgress(
   }
 }
 
+export async function getLocal3DDiskFreeGb(): Promise<number | null> {
+  const { path: rootDir } = await getConfiguredLocal3DDir()
+  return await getDiskFreeGb(rootDir)
+}
+
 export async function getLocal3DStorageInfo(): Promise<Local3DStorageInfo> {
   const { path: rootDir, isCustom, isPortableDir } = await getConfiguredLocal3DDir()
   await fs.mkdir(rootDir, { recursive: true })
@@ -540,7 +601,8 @@ export async function getLocal3DStorageInfo(): Promise<Local3DStorageInfo> {
       for (const rel of pack.ownedPaths) {
         bytes += await getPathSizeBytes(assertInsideRoot(rootDir, rel))
       }
-      if (bytes >= MIN_REAL_PACK_BYTES) {
+      const minBytes = pack.customNodeRepo ? 1024 : MIN_REAL_PACK_BYTES
+      if (bytes >= minBytes) {
         packSizesGb[pack.id] = Math.round((bytes / 1024 ** 3) * 100) / 100
       }
     }
@@ -649,7 +711,9 @@ export async function getLocal3DEngineStatus(
     for (const rel of entry.ownedPaths) {
       bytes += await getPathSizeBytes(assertInsideRoot(rootDir, rel))
     }
-    if (bytes >= MIN_REAL_PACK_BYTES) {
+    const def = LOCAL_3D_PACKS.find((p) => p.id === entry.id)
+    const minBytes = def?.customNodeRepo ? 1024 : MIN_REAL_PACK_BYTES
+    if (bytes >= minBytes) {
       installedPacks.push({ ...entry, sizeBytes: bytes })
     } else {
       delete manifest[key]
@@ -675,118 +739,210 @@ export async function getLocal3DEngineStatus(
 export async function startLocal3DEngine(opts?: {
   comfyuiUrl?: string
 }): Promise<{ success: boolean; running: boolean; external?: boolean; error?: string }> {
-  const comfyuiUrl = opts?.comfyuiUrl || 'http://127.0.0.1:8188'
-
-  if (await checkExternalComfyUI(comfyuiUrl)) {
-    return { success: true, running: true, external: true }
+  if (startingComfyPromise) {
+    return startingComfyPromise
   }
 
-  if (managedComfyProcess && managedComfyProcess.exitCode === null) {
-    return { success: true, running: true }
-  }
+  const run = async (): Promise<{ success: boolean; running: boolean; external?: boolean; error?: string }> => {
+    const comfyuiUrl = opts?.comfyuiUrl || 'http://127.0.0.1:8188'
 
-  const { path: rootDir } = await getConfiguredLocal3DDir()
-  const mainPy = path.join(rootDir, 'ComfyUI', 'main.py')
-  const embeddedPy = path.join(rootDir, 'python_embeded', 'python.exe')
-  const batFile = path.join(rootDir, 'run_nvidia_gpu.bat')
-
-  const hasBat = await fs.access(batFile).then(() => true).catch(() => false)
-  const hasMainPy = await fs.access(mainPy).then(() => true).catch(() => false)
-  const hasEmbeddedPy = await fs.access(embeddedPy).then(() => true).catch(() => false)
-
-  if (!hasBat && (!hasMainPy || !hasEmbeddedPy)) {
-    return {
-      success: false,
-      running: false,
-      error:
-        'ComfyUI runtime files have not been downloaded yet. Use "Download" on the base pack or connect an existing ComfyUI under "Advanced".'
+    if (await checkExternalComfyUI(comfyuiUrl)) {
+      return { success: true, running: true, external: true }
     }
-  }
 
-  try {
-    intentionalComfyStop = false
-    lastComfyExitError = null
-    comfyLogLines.length = 0
+    if (managedComfyProcess && managedComfyProcess.exitCode === null) {
+      return { success: true, running: true }
+    }
 
-    if (hasEmbeddedPy && hasMainPy) {
-      managedComfyProcess = spawn(
-        embeddedPy,
-        ['-s', mainPy, '--listen', '127.0.0.1', '--port', '8188', '--enable-cors-header', '*'],
-        {
+    const { path: rootDir } = await getConfiguredLocal3DDir()
+    const mainPy = path.join(rootDir, 'ComfyUI', 'main.py')
+    const embeddedPy = path.join(rootDir, 'python_embeded', 'python.exe')
+    const batFile = path.join(rootDir, 'run_nvidia_gpu.bat')
+
+    const hasBat = await fs.access(batFile).then(() => true).catch(() => false)
+    const hasMainPy = await fs.access(mainPy).then(() => true).catch(() => false)
+    const hasEmbeddedPy = await fs.access(embeddedPy).then(() => true).catch(() => false)
+
+    if (!hasBat && (!hasMainPy || !hasEmbeddedPy)) {
+      return {
+        success: false,
+        running: false,
+        error:
+          'ComfyUI runtime files have not been downloaded yet. Use "Download" on the base pack or connect an existing ComfyUI under "Advanced".'
+      }
+    }
+
+    let proc: ChildProcess | null = null
+    const stopState = { stoppedIntentionally: false }
+
+    try {
+      intentionalComfyStop = false
+      lastComfyExitError = null
+      comfyLogLines.length = 0
+      const port = parseComfyPort(comfyuiUrl)
+      managedComfyPort = port
+      managedByApp = true
+
+      if (hasEmbeddedPy && hasMainPy) {
+        proc = spawn(
+          embeddedPy,
+          ['-s', mainPy, '--listen', '127.0.0.1', '--port', String(port), '--enable-cors-header', '*'],
+          {
+            cwd: rootDir,
+            env: { ...process.env, COMFY_ENV_AUTO_INSTALL: '1' },
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe']
+          }
+        )
+      } else {
+        proc = spawn('cmd.exe', ['/c', batFile], {
           cwd: rootDir,
+          env: { ...process.env, COMFY_ENV_AUTO_INSTALL: '1' },
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe']
+        })
+      }
+
+      managedComfyProcess = proc
+      const currentProc = proc
+      currentProc.stdout?.on('data', (chunk: Buffer) => appendComfyLog(chunk))
+      currentProc.stderr?.on('data', (chunk: Buffer) => appendComfyLog(chunk, '[stderr] '))
+
+      currentProc.on('error', (err) => {
+        const msg = `Failed to launch ComfyUI: ${err.message}`
+        if (managedComfyProcess === currentProc) {
+          lastComfyExitError = msg
+          managedComfyProcess = null
+          managedByApp = false
         }
-      )
-    } else {
-      managedComfyProcess = spawn('cmd.exe', ['/c', batFile], {
-        cwd: rootDir,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe']
+        appendComfyLog(msg, '[error] ')
       })
-    }
 
-    managedComfyProcess.stdout?.on('data', (chunk: Buffer) => appendComfyLog(chunk))
-    managedComfyProcess.stderr?.on('data', (chunk: Buffer) => appendComfyLog(chunk, '[stderr] '))
+      currentProc.on('exit', (code, signal) => {
+        if (!stopState.stoppedIntentionally && !intentionalComfyStop) {
+          const lastNonEmpty = [...comfyLogLines].reverse().find((l) => l.trim().length > 0)
+          const exitDesc = `ComfyUI stopped unexpectedly (code ${code ?? 'unknown'}${signal ? `, signal ${signal}` : ''})${
+            lastNonEmpty ? `: ${lastNonEmpty}` : ''
+          }`
+          if (managedComfyProcess === currentProc) {
+            lastComfyExitError = exitDesc
+          }
+          appendComfyLog(exitDesc, '[exit] ')
+        }
+        if (managedComfyProcess === currentProc) {
+          managedComfyProcess = null
+          managedByApp = false
+        }
+      })
 
-    managedComfyProcess.on('exit', (code, signal) => {
-      if (!intentionalComfyStop) {
-        const lastNonEmpty = [...comfyLogLines].reverse().find((l) => l.trim().length > 0)
-        const exitDesc = `ComfyUI stopped unexpectedly (code ${code ?? 'unknown'}${signal ? `, signal ${signal}` : ''})${
-          lastNonEmpty ? `: ${lastNonEmpty}` : ''
-        }`
-        lastComfyExitError = exitDesc
-        appendComfyLog(exitDesc, '[exit] ')
+      for (let i = 0; i < 30; i++) {
+        if (managedComfyProcess !== currentProc || currentProc.exitCode !== null) {
+          break
+        }
+        if (await checkExternalComfyUI(comfyuiUrl)) {
+          return { success: true, running: true }
+        }
+        await new Promise((r) => setTimeout(r, 500))
       }
-      managedComfyProcess = null
-    })
 
-    for (let i = 0; i < 30; i++) {
-      if (await checkExternalComfyUI(comfyuiUrl)) {
-        return { success: true, running: true }
+      const running = Boolean(managedComfyProcess === currentProc && currentProc.exitCode === null)
+      return {
+        success: running && !lastComfyExitError,
+        running,
+        ...(lastComfyExitError ? { error: lastComfyExitError } : {})
       }
-      await new Promise((r) => setTimeout(r, 500))
+    } catch (err) {
+      stopState.stoppedIntentionally = true
+      if (managedComfyProcess === proc) {
+        managedComfyProcess = null
+        managedByApp = false
+      }
+      return {
+        success: false,
+        running: false,
+        error: err instanceof Error ? err.message : String(err)
+      }
     }
+  }
 
-    return {
-      success: true,
-      running: Boolean(managedComfyProcess && managedComfyProcess.exitCode === null),
-      ...(lastComfyExitError ? { error: lastComfyExitError } : {})
+  startingComfyPromise = run().finally(() => {
+    startingComfyPromise = null
+  })
+  return startingComfyPromise
+}
+
+async function findListeningPythonPidsOnPort(port: number): Promise<number[]> {
+  if (process.platform !== 'win32') return []
+  try {
+    const { stdout } = await execAsync(
+      `powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique"`
+    )
+    const rawPids = stdout
+      .split(/\r?\n/)
+      .map((s) => parseInt(s.trim(), 10))
+      .filter((n) => Number.isFinite(n) && n > 0)
+    const pythonPids: number[] = []
+    for (const pid of rawPids) {
+      const procOut = await execAsync(
+        `powershell -NoProfile -Command "(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).Name"`
+      ).catch(() => ({ stdout: '' }))
+      if (procOut.stdout.trim().toLowerCase().startsWith('python')) {
+        pythonPids.push(pid)
+      }
     }
-  } catch (err) {
-    managedComfyProcess = null
-    return {
-      success: false,
-      running: false,
-      error: err instanceof Error ? err.message : String(err)
-    }
+    return pythonPids
+  } catch {
+    return []
   }
 }
 
-export async function stopLocal3DEngine(): Promise<{
+async function waitForPortFree(port: number, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const pids = await findListeningPythonPidsOnPort(port)
+    if (pids.length === 0) return
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+}
+
+export async function stopLocal3DEngine(forceKillOrphan = false): Promise<{
   success: boolean
   stopped: boolean
   error?: string
 }> {
-  if (!managedComfyProcess || managedComfyProcess.exitCode !== null) {
-    managedComfyProcess = null
-    return { success: true, stopped: false }
-  }
-
+  let stopped = false
   intentionalComfyStop = true
-  const pid = managedComfyProcess.pid
+
   try {
-    if (process.platform === 'win32' && pid) {
-      await execAsync(`taskkill /pid ${pid} /T /F`).catch(() => {})
-    } else {
-      managedComfyProcess.kill('SIGTERM')
+    const wasManagedByApp = managedByApp
+    if (managedComfyProcess && managedComfyProcess.exitCode === null) {
+      const pid = managedComfyProcess.pid
+      if (process.platform === 'win32' && pid) {
+        await execAsync(`taskkill /pid ${pid} /T /F`).catch(() => {})
+      } else {
+        managedComfyProcess.kill('SIGTERM')
+      }
+      stopped = true
     }
     managedComfyProcess = null
-    return { success: true, stopped: true }
+    managedByApp = false
+
+    if (process.platform === 'win32' && (wasManagedByApp || forceKillOrphan)) {
+      const orphanPids = await findListeningPythonPidsOnPort(managedComfyPort)
+      for (const pid of orphanPids) {
+        await execAsync(`taskkill /pid ${pid} /T /F`).catch(() => {})
+        stopped = true
+      }
+      if (orphanPids.length > 0) {
+        await waitForPortFree(managedComfyPort, 3000)
+      }
+    }
+
+    return { success: true, stopped }
   } catch (err) {
     return {
       success: false,
-      stopped: false,
+      stopped,
       error: err instanceof Error ? err.message : String(err)
     }
   }
@@ -863,6 +1019,9 @@ async function streamSingleDownload(
       writer.end()
     })
     onChunk(downloadedBytes, totalBytes)
+    if (totalBytes > 0 && downloadedBytes !== totalBytes) {
+      throw new Error(`Incomplete download (${downloadedBytes} / ${totalBytes} bytes).`)
+    }
     await fs.rename(partPath, destPath)
   } catch (err) {
     writer.destroy()
@@ -908,8 +1067,12 @@ async function streamDownloadFile(
   await fs.rm(partPath, { force: true }).catch(() => {})
 
   const fh = await fs.open(partPath, 'w+')
+  const dlController = new AbortController()
+  const onParentAbort = () => dlController.abort(signal.reason)
+  signal.addEventListener('abort', onParentAbort, { once: true })
   let downloadedBytes = 0
   let lastEmit = 0
+  let rangeUnsupported = false
 
   try {
     await fh.truncate(totalBytes)
@@ -922,16 +1085,21 @@ async function streamDownloadFile(
       ranges.push({ start, end })
     }
 
-    await Promise.all(
-      ranges.map(async ({ start, end }) => {
+    const workers = ranges.map(async ({ start, end }) => {
+      try {
         const res = await fetch(finalUrl, {
           headers: {
             'User-Agent': 'PromptRig3D',
             Range: `bytes=${start}-${end}`
           },
-          signal
+          signal: dlController.signal
         })
-        if (res.status !== 206 && res.status !== 200) {
+        if (res.status === 200) {
+          rangeUnsupported = true
+          dlController.abort()
+          throw new Error('RANGE_NOT_SUPPORTED')
+        }
+        if (res.status !== 206) {
           throw new Error(`Range download failed (${res.status})`)
         }
         if (!res.body) {
@@ -940,13 +1108,16 @@ async function streamDownloadFile(
         const reader = res.body.getReader()
         let offset = start
         while (true) {
-          if (signal.aborted) {
+          if (dlController.signal.aborted) {
             throw new DOMException('Aborted', 'AbortError')
           }
           const { done, value } = await reader.read()
           if (done) break
           if (value) {
             const buf = Buffer.from(value)
+            if (offset + buf.length > end + 1) {
+              throw new Error(`Range response exceeded requested bounds (${start}-${end})`)
+            }
             await fh.write(buf, 0, buf.length, offset)
             offset += buf.length
             downloadedBytes += buf.length
@@ -957,8 +1128,25 @@ async function streamDownloadFile(
             }
           }
         }
-      })
-    )
+        if (offset !== end + 1) {
+          throw new Error(`Incomplete range slice (${start}-${end}, ended at ${offset})`)
+        }
+      } catch (err) {
+        if (!dlController.signal.aborted) {
+          dlController.abort(err)
+        }
+        throw err
+      }
+    })
+
+    const settled = await Promise.allSettled(workers)
+    const firstRejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+    if (firstRejected) {
+      throw firstRejected.reason
+    }
+    if (downloadedBytes !== totalBytes) {
+      throw new Error(`Incomplete parallel download (${downloadedBytes} / ${totalBytes} bytes).`)
+    }
 
     onChunk(downloadedBytes, totalBytes)
     await fh.close()
@@ -966,7 +1154,12 @@ async function streamDownloadFile(
   } catch (err) {
     await fh.close().catch(() => {})
     await fs.rm(partPath, { force: true }).catch(() => {})
+    if (rangeUnsupported || (err instanceof Error && err.message === 'RANGE_NOT_SUPPORTED')) {
+      return await streamSingleDownload(finalUrl, destPath, signal, onChunk)
+    }
     throw err
+  } finally {
+    signal.removeEventListener('abort', onParentAbort)
   }
 }
 
@@ -993,7 +1186,7 @@ export async function installLocal3DPack(
   await fs.mkdir(rootDir, { recursive: true })
   const manifest = await readInstalledPacksManifest(rootDir)
 
-  if (pack.requiresCore && !manifest['comfyui-core']) {
+  if (pack.requiresCore && !manifest['comfyui-core'] && !(await hasComfyCoreRuntimeOnDisk(rootDir))) {
     return {
       success: false,
       error: 'Install "Local 3D Engine (Base Pack)" first.'
@@ -1003,6 +1196,7 @@ export async function installLocal3DPack(
   const controller = new AbortController()
   activeInstallControllers.set(packId, controller)
 
+  const installTask = (async (): Promise<{ success: boolean; error?: string }> => {
   try {
     sendInstallProgress(win, {
       packId,
@@ -1090,8 +1284,38 @@ export async function installLocal3DPack(
       })
 
       try {
-        await execAsync(`tar -xf "${archivePath}" -C "${rootDir}" --strip-components=1`, {
-          maxBuffer: 1024 * 1024 * 10
+        await new Promise<void>((resolve, reject) => {
+          const child = spawn(
+            'tar',
+            ['-xf', archivePath, '-C', rootDir, '--strip-components=1'],
+            { windowsHide: true }
+          )
+          let stderrTail = ''
+          const onAbort = () => {
+            try {
+              child.kill()
+            } catch {
+              // ignore
+            }
+          }
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+          child.stderr?.on('data', (chunk) => {
+            stderrTail = (stderrTail + chunk.toString('utf-8')).slice(-1200)
+          })
+          child.on('error', (err) => {
+            controller.signal.removeEventListener('abort', onAbort)
+            reject(err)
+          })
+          child.on('close', (code) => {
+            controller.signal.removeEventListener('abort', onAbort)
+            if (controller.signal.aborted) {
+              reject(new DOMException('Cancelled', 'AbortError'))
+            } else if (code === 0) {
+              resolve()
+            } else {
+              reject(new Error(stderrTail.trim() || `tar exited with code ${code}`))
+            }
+          })
         })
       } finally {
         await fs.rm(archivePath, { force: true }).catch(() => {})
@@ -1118,6 +1342,358 @@ export async function installLocal3DPack(
         ),
         controller.signal
       )
+    } else if (pack.customNodeRepo && pack.customNodeDir) {
+      sendInstallProgress(win, {
+        packId,
+        percent: 8,
+        statusText: `Checking Git for ${pack.customNodeDir}...`,
+        downloadedMb: 0,
+        totalMb: 100
+      })
+
+      try {
+        await execAsync('git --version', { timeout: 10000 })
+      } catch {
+        throw new Error(
+          'Git is required to install ComfyUI custom nodes. Please install Git for Windows (git-scm.com) and restart PromptRig3D.'
+        )
+      }
+
+      const customNodesRoot = assertInsideRoot(rootDir, 'ComfyUI/custom_nodes')
+      await fs.mkdir(customNodesRoot, { recursive: true })
+      const targetDir = assertInsideRoot(rootDir, `ComfyUI/custom_nodes/${pack.customNodeDir}`)
+
+      const runCmd = (cmd: string, args: string[], cwd: string) =>
+        new Promise<void>((resolve, reject) => {
+          const child = spawn(cmd, args, { cwd, windowsHide: true })
+          let stderrTail = ''
+          const onAbort = () => {
+            try {
+              child.kill()
+            } catch {
+              // ignore
+            }
+          }
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+          child.stdout?.on('data', (chunk) => {
+            const line = chunk.toString('utf-8').trim().split(/\r?\n/).pop()
+            if (line) appendComfyLog(line, `[${pack.customNodeDir}] `)
+          })
+          child.stderr?.on('data', (chunk) => {
+            const text = chunk.toString('utf-8')
+            stderrTail = (stderrTail + text).slice(-1200)
+            const line = text.trim().split(/\r?\n/).pop()
+            if (line) appendComfyLog(line, `[${pack.customNodeDir}] `)
+          })
+          child.on('error', (err) => {
+            controller.signal.removeEventListener('abort', onAbort)
+            reject(err)
+          })
+          child.on('close', (code) => {
+            controller.signal.removeEventListener('abort', onAbort)
+            if (controller.signal.aborted) {
+              reject(new DOMException('Cancelled', 'AbortError'))
+            } else if (code === 0) {
+              resolve()
+            } else {
+              reject(new Error(stderrTail.trim() || `${cmd} exited with code ${code}`))
+            }
+          })
+        })
+
+      if (fsSync.existsSync(path.join(targetDir, '.git'))) {
+        sendInstallProgress(win, {
+          packId,
+          percent: 30,
+          statusText: `Updating ${pack.customNodeDir} (git pull)...`,
+          downloadedMb: 30,
+          totalMb: 100
+        })
+        await runCmd('git', ['checkout', '--', '.'], targetDir).catch(() => {})
+        await runCmd('git', ['pull', '--ff-only'], targetDir)
+      } else {
+        sendInstallProgress(win, {
+          packId,
+          percent: 25,
+          statusText: `Cloning ${pack.customNodeDir} from GitHub...`,
+          downloadedMb: 25,
+          totalMb: 100
+        })
+        if (fsSync.existsSync(targetDir) && !fsSync.existsSync(path.join(targetDir, '.git'))) {
+          await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {})
+        }
+        try {
+          await runCmd('git', ['clone', '--depth', '1', pack.customNodeRepo, targetDir], customNodesRoot)
+        } catch (err) {
+          if (fsSync.existsSync(targetDir) && !fsSync.existsSync(path.join(targetDir, '.git'))) {
+            await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {})
+          }
+          throw err
+        }
+      }
+
+      const reqPath = path.join(targetDir, 'requirements.txt')
+      const embeddedPy = assertInsideRoot(rootDir, 'python_embeded/python.exe')
+      if (fsSync.existsSync(reqPath) && fsSync.existsSync(embeddedPy)) {
+        sendInstallProgress(win, {
+          packId,
+          percent: 55,
+          statusText: `Installing Python dependencies for ${pack.customNodeDir}...`,
+          downloadedMb: 55,
+          totalMb: 100
+        })
+        await runCmd(embeddedPy, ['-m', 'pip', 'install', '-r', 'requirements.txt'], targetDir)
+      }
+
+      const installPyPath = path.join(targetDir, 'install.py')
+      if (fsSync.existsSync(installPyPath) && fsSync.existsSync(embeddedPy)) {
+        sendInstallProgress(win, {
+          packId,
+          percent: 78,
+          statusText: `Running install.py for ${pack.customNodeDir} (this may take a few minutes)...`,
+          downloadedMb: 78,
+          totalMb: 100
+        })
+        await runCmd(embeddedPy, ['install.py'], targetDir)
+      }
+
+      if (pack.id === 'anim-hymotion') {
+        const textEncoderPath = path.join(
+          targetDir,
+          'hymotion',
+          'network',
+          'text_encoders',
+          'text_encoder.py'
+        )
+        if (fsSync.existsSync(textEncoderPath)) {
+          let content = fsSync.readFileSync(textEncoderPath, 'utf8')
+          const eol = content.includes('\r\n') ? '\r\n' : '\n'
+          let patched = false
+
+          const lmNeedle = `        with torch.no_grad():${eol}            out = self.llm_text_encoder(**enc, output_hidden_states=True, return_dict=True)`
+          const lmReplacement = `        with torch.no_grad():${eol}            llm_backbone = getattr(self.llm_text_encoder, "model", self.llm_text_encoder)${eol}            out = llm_backbone(**enc, output_hidden_states=True, return_dict=True)`
+          if (content.includes(lmNeedle) && !content.includes('llm_backbone = getattr')) {
+            content = content.replace(lmNeedle, lmReplacement)
+            patched = true
+          }
+
+          const normNeedle = `                    elif hasattr(mod, "num_embeddings"):${eol}                        expected_shape = (mod.num_embeddings, mod.embedding_dim)`
+          const normReplacement = `${normNeedle}${eol}                    elif hasattr(mod, "normalized_shape"):${eol}                        expected_shape = tuple(mod.normalized_shape)`
+          if (content.includes(normNeedle) && !content.includes('elif hasattr(mod, "normalized_shape"):')) {
+            content = content.replace(normNeedle, normReplacement)
+            patched = true
+          }
+
+          const aimdoNeedle = `                            set_module_tensor_to_device(model, target_key, target_device, value=weight)`
+          const aimdoReplacement = `                            if param is None:${eol}                                # ComfyUI aimdo lazy-init leaves Linear weight/bias as None${eol}                                setattr(mod, param_name, torch.nn.Parameter(weight.to(target_device), requires_grad=False))${eol}                            else:${eol}                                set_module_tensor_to_device(model, target_key, target_device, value=weight)`
+          if (content.includes(aimdoNeedle) && !content.includes('if param is None:')) {
+            content = content.replace(aimdoNeedle, aimdoReplacement)
+            patched = true
+          }
+
+          if (patched) {
+            fsSync.writeFileSync(textEncoderPath, content, 'utf8')
+            appendComfyLog(
+              'Patched text_encoder.py for Qwen3-8B_fp8 (bypass lm_head) and ComfyUI aimdo lazy-Linear weights.',
+              '[ComfyUI-HyMotion] '
+            )
+          }
+        }
+
+        const retargetFbxPath = path.join(targetDir, 'hymotion', 'utils', 'retarget_fbx.py')
+        if (fsSync.existsSync(retargetFbxPath)) {
+          let rContent = fsSync.readFileSync(retargetFbxPath, 'utf8')
+          let rPatched = false
+          if (rContent.includes('tgt_skel.bone_children.get(tb.name, [])')) {
+            rContent = rContent.replace(
+              'tgt_skel.bone_children.get(tb.name, [])',
+              'tgt_skel.bone_children.get(tb.name.lower(), [])'
+            )
+            rPatched = true
+          }
+          if (rContent.includes('skel.bone_children.get(bone_name, [])')) {
+            rContent = rContent.replace(
+              'skel.bone_children.get(bone_name, [])',
+              'skel.bone_children.get(bone_name.lower(), [])'
+            )
+            rPatched = true
+          }
+          const rEol = rContent.includes('\r\n') ? '\r\n' : '\n'
+          const wristNeedle = `                                t_rot_f = quaternion_multiply(p_rot_tgt, off_q)${rEol}                                tgt_world_anims[tb.name][f] = t_rot_f`
+          if (rContent.includes(wristNeedle) && !rContent.includes('Follow parent forearm rotation for terminal hand/wrist bones')) {
+            const wristSnippet = [
+              wristNeedle,
+              '',
+              '    # Follow parent forearm rotation for terminal hand/wrist bones',
+              '    # Prevents 130-150 deg wrist flips caused by raw rotation mapping after Vector-Space limb solving.',
+              '    for s_bone, t_bone_val, _ in active:',
+              '        t_bone_list = t_bone_val if isinstance(t_bone_val, list) else [t_bone_val]',
+              '        for tb in t_bone_list:',
+              '            t_low = tb.name.lower()',
+              '            if not ("hand" in t_low or "wrist" in t_low):',
+              '                continue',
+              '            if any(fk in t_low for fk in ["thumb", "index", "middle", "ring", "pinky", "finger"]):',
+              '                continue',
+              '            pname = tb.parent_name',
+              '            if not pname:',
+              '                continue',
+              '            p_bone = tgt_skel.get_bone_case_insensitive(pname)',
+              '            if not p_bone or p_bone.name not in tgt_world_anims:',
+              '                continue',
+              '            if not any(k in p_bone.name.lower() for k in ["forearm", "lowerarm", "elbow", "arm"]):',
+              '                continue',
+              '            p_rest_inv = quaternion_inverse(p_bone.rest_rotation)',
+              '            t_rest = tb.rest_rotation',
+              '            for f in frames:',
+              '                p_rot_f = tgt_world_anims[p_bone.name].get(f, p_bone.rest_rotation)',
+              '                p_delta = quaternion_multiply(p_rot_f, p_rest_inv)',
+              '                t_rot_f = quaternion_multiply(p_delta, t_rest)',
+              '                tgt_world_anims[tb.name][f] = t_rot_f / (np.linalg.norm(t_rot_f) + 1e-12)'
+            ].join(rEol)
+            rContent = rContent.replace(wristNeedle, wristSnippet)
+            rPatched = true
+          }
+          const saveNeedle = `def save_fbx(manager, scene, path):${rEol}    """Save FBX with materials and textures preserved (matching HY-Motion implementation)"""${rEol}${rEol}    exporter = FbxExporter.Create(manager, "")`
+          if (rContent.includes(saveNeedle) && !rContent.includes('def cleanup_limb_weight_bleed(')) {
+            const bleedSnippet = [
+              'def cleanup_limb_weight_bleed(scene):',
+              '    """Remove spurious arm/hand <-> thigh/hip cross-weighting left by auto-riggers in A-Pose."""',
+              '    arm_keys = ("arm", "forearm", "hand", "finger", "wrist", "thumb", "index", "middle", "ring", "pinky")',
+              '    leg_keys = ("upleg", "thigh", "leg", "hip", "pelvis", "foot", "calf", "toe")',
+              '',
+              '    def classify(bone_name):',
+              '        n = bone_name.lower()',
+              '        if any(k in n for k in arm_keys):',
+              '            return "arm"',
+              '        if any(k in n for k in leg_keys):',
+              '            return "leg"',
+              '        return None',
+              '',
+              '    def walk(node):',
+              '        mesh = node.GetMesh()',
+              '        if mesh:',
+              '            skin_count = mesh.GetDeformerCount(FbxDeformer.EDeformerType.eSkin)',
+              '            for si in range(skin_count):',
+              '                skin = mesh.GetDeformer(si, FbxDeformer.EDeformerType.eSkin)',
+              '                if not skin:',
+              '                    continue',
+              '                cluster_count = skin.GetClusterCount()',
+              '                clusters = []',
+              '                vert_entries = {}',
+              '                for ci in range(cluster_count):',
+              '                    cl = skin.GetCluster(ci)',
+              '                    link = cl.GetLink()',
+              '                    grp = classify(link.GetName() if link else "")',
+              '                    idxs = list(cl.GetControlPointIndices())',
+              '                    wts = list(cl.GetControlPointWeights())',
+              '                    clusters.append((cl, idxs, wts))',
+              '                    for pos_i, (vi, w) in enumerate(zip(idxs, wts)):',
+              '                        if w > 1e-5:',
+              '                            vert_entries.setdefault(vi, []).append((ci, pos_i, w, grp))',
+              '                changed_clusters = set()',
+              '                cleaned_verts = 0',
+              '                for vi, entries in vert_entries.items():',
+              '                    arm_sum = sum(w for _, _, w, g in entries if g == "arm")',
+              '                    leg_sum = sum(w for _, _, w, g in entries if g == "leg")',
+              '                    if arm_sum > 1e-4 and leg_sum > 1e-4:',
+              '                        drop_grp = "leg" if arm_sum >= leg_sum else "arm"',
+              '                        kept = [(ci, pos_i, w) for ci, pos_i, w, g in entries if g != drop_grp]',
+              '                        total_kept = sum(w for _, _, w in kept)',
+              '                        if total_kept <= 1e-6:',
+              '                            continue',
+              '                        inv_total = 1.0 / total_kept',
+              '                        for ci, pos_i, _ in (e[:3] for e in entries if e[3] == drop_grp):',
+              '                            clusters[ci][2][pos_i] = 0.0',
+              '                            changed_clusters.add(ci)',
+              '                        for ci, pos_i, w in kept:',
+              '                            clusters[ci][2][pos_i] = w * inv_total',
+              '                            changed_clusters.add(ci)',
+              '                        cleaned_verts += 1',
+              '                for ci in changed_clusters:',
+              '                    cl, idxs, wts = clusters[ci]',
+              '                    new_pairs = [(vi, w) for vi, w in zip(idxs, wts) if w > 1e-6]',
+              '                    cl.SetControlPointIWCount(0)',
+              '                    for vi, w in new_pairs:',
+              '                        cl.AddControlPointIndex(int(vi), float(w))',
+              '                if cleaned_verts > 0:',
+              '                    print(f"[Retarget] Cleaned {cleaned_verts} arm/leg cross-weighted vertices on mesh \'{node.GetName()}\'")',
+              '        for i in range(node.GetChildCount()):',
+              '            walk(node.GetChild(i))',
+              '',
+              '    try:',
+              '        walk(scene.GetRootNode())',
+              '    except Exception as e:',
+              '        print(f"[Retarget] Warning: cleanup_limb_weight_bleed failed: {e}")',
+              '',
+              '',
+              'def save_fbx(manager, scene, path):',
+              '    """Save FBX with materials and textures preserved (matching HY-Motion implementation)"""',
+              '',
+              '    cleanup_limb_weight_bleed(scene)',
+              '    exporter = FbxExporter.Create(manager, "")'
+            ].join(rEol)
+            rContent = rContent.replace(saveNeedle, bleedSnippet)
+            rPatched = true
+          }
+          if (rPatched) {
+            fsSync.writeFileSync(retargetFbxPath, rContent, 'utf8')
+            appendComfyLog(
+              'Patched retarget_fbx.py (lowercase bone_children, wrist follow-parent, arm/leg weight-bleed cleanup).',
+              '[ComfyUI-HyMotion] '
+            )
+          }
+        }
+      }
+
+      sendInstallProgress(win, {
+        packId,
+        percent: pack.downloadFiles?.length ? 25 : 95,
+        statusText: pack.postInstallNote || `Installed ${pack.customNodeDir}. Restart ComfyUI to load nodes.`,
+        downloadedMb: pack.downloadFiles?.length ? 25 : 95,
+        totalMb: 100
+      })
+
+      if (pack.downloadFiles && pack.downloadFiles.length > 0) {
+        const totalPackMb = pack.downloadFiles.reduce((sum, f) => sum + f.approxMb, 0)
+        let completedMbBefore = 0
+        for (let i = 0; i < pack.downloadFiles.length; i++) {
+          const fileSpec = pack.downloadFiles[i]
+          const destPath = assertInsideRoot(rootDir, fileSpec.relativePath)
+          const fileLabel = path.basename(fileSpec.relativePath)
+          const existingBytes = await getPathSizeBytes(destPath)
+          if (existingBytes >= MIN_REAL_PACK_BYTES) {
+            completedMbBefore += Math.round(existingBytes / 1024 ** 2)
+            continue
+          }
+          const dlStartMs = Date.now()
+          await streamDownloadFile(
+            fileSpec.url,
+            destPath,
+            controller.signal,
+            (downloadedBytes, totalBytes) => {
+              const fileDlMb = Math.round(downloadedBytes / 1024 ** 2)
+              const overallDlMb = completedMbBefore + fileDlMb
+              const pct = Math.min(
+                98,
+                Math.max(25, Math.round((overallDlMb / Math.max(1, totalPackMb)) * 98))
+              )
+              const elapsedSec = Math.max(0.5, (Date.now() - dlStartMs) / 1000)
+              const speedMb = (downloadedBytes / 1024 ** 2 / elapsedSec).toFixed(1)
+              const fileTotMb =
+                totalBytes > 0 ? Math.round(totalBytes / 1024 ** 2) : fileSpec.approxMb
+              sendInstallProgress(win, {
+                packId,
+                percent: pct,
+                statusText: `Weight ${i + 1}/${pack.downloadFiles!.length} (${fileLabel}): ${fileDlMb} / ${fileTotMb} MB · ${speedMb} MB/s`,
+                downloadedMb: overallDlMb,
+                totalMb: totalPackMb
+              })
+            }
+          )
+          const fileStat = await fs.stat(destPath)
+          completedMbBefore += Math.round(fileStat.size / 1024 ** 2)
+        }
+      }
     } else {
       if (!pack.downloadFiles || pack.downloadFiles.length === 0) {
         throw new Error(
@@ -1172,24 +1748,45 @@ export async function installLocal3DPack(
       }
     }
 
+    // Verify pack completeness: every declared downloadFile and customNodeDir must exist
+    if (pack.customNodeDir) {
+      const nodeDir = assertInsideRoot(rootDir, `ComfyUI/custom_nodes/${pack.customNodeDir}`)
+      if (!fsSync.existsSync(nodeDir)) {
+        throw new Error(`Custom node folder missing after install: ${pack.customNodeDir}`)
+      }
+    }
+    if (pack.downloadFiles && pack.downloadFiles.length > 0) {
+      for (const fileSpec of pack.downloadFiles) {
+        const destPath = assertInsideRoot(rootDir, fileSpec.relativePath)
+        const fileBytes = await getPathSizeBytes(destPath)
+        if (fileBytes < MIN_REAL_PACK_BYTES) {
+          throw new Error(
+            `Required file missing or incomplete after download: ${path.basename(fileSpec.relativePath)}`
+          )
+        }
+      }
+    }
+
     let sizeBytes = 0
     for (const rel of pack.ownedPaths) {
       sizeBytes += await getPathSizeBytes(assertInsideRoot(rootDir, rel))
     }
 
-    if (sizeBytes < MIN_REAL_PACK_BYTES) {
+    const minBytes = pack.customNodeRepo ? 1024 : MIN_REAL_PACK_BYTES
+    if (sizeBytes < minBytes) {
       throw new Error(
         `Download of ${pack.title} resulted in a file size that is too small (${(sizeBytes / 1024 ** 2).toFixed(1)} MB). The pack was not marked as installed.`
       )
     }
 
-    manifest[pack.id] = {
-      id: pack.id,
-      installedAt: Date.now(),
-      sizeBytes,
-      ownedPaths: pack.ownedPaths
-    }
-    await writeInstalledPacksManifest(rootDir, manifest)
+    await updateInstalledPacksManifest(rootDir, (freshManifest) => {
+      freshManifest[pack.id] = {
+        id: pack.id,
+        installedAt: Date.now(),
+        sizeBytes,
+        ownedPaths: pack.ownedPaths
+      }
+    })
 
     sendInstallProgress(win, {
       packId,
@@ -1220,7 +1817,12 @@ export async function installLocal3DPack(
     return { success: false, error: msg }
   } finally {
     activeInstallControllers.delete(packId)
+    activeInstallPromises.delete(packId)
   }
+  })()
+
+  activeInstallPromises.set(packId, installTask)
+  return installTask
 }
 
 export function cancelLocal3DInstall(packId: Local3DPackId): { canceled: boolean } {
@@ -1239,10 +1841,16 @@ export async function uninstallLocal3DPack(
   }
 
   try {
+    const activeCtrl = activeInstallControllers.get(packId)
+    const activeProm = activeInstallPromises.get(packId)
+    if (activeCtrl) activeCtrl.abort()
+    if (activeProm) await activeProm.catch(() => {})
     await stopLocal3DEngine()
     const { path: rootDir } = await getConfiguredLocal3DDir()
     const manifest = await readInstalledPacksManifest(rootDir)
-    const ownedPaths = manifest[packId]?.ownedPaths ?? pack.ownedPaths
+    const ownedPaths = Array.from(
+      new Set([...(manifest[packId]?.ownedPaths ?? []), ...pack.ownedPaths])
+    )
 
     // Protect any shared files (e.g. TRELLIS.2 VAEs) still needed by another installed pack!
     const protectedPaths = new Set<string>()
@@ -1261,8 +1869,9 @@ export async function uninstallLocal3DPack(
       await fs.rm(target, { recursive: true, force: true })
     }
 
-    delete manifest[packId]
-    await writeInstalledPacksManifest(rootDir, manifest)
+    await updateInstalledPacksManifest(rootDir, (freshManifest) => {
+      delete freshManifest[packId]
+    })
 
     return {
       success: true,
@@ -1283,8 +1892,12 @@ export async function uninstallAllLocal3D(): Promise<{
   error?: string
 }> {
   try {
+    const pending = Array.from(activeInstallPromises.values())
     for (const controller of activeInstallControllers.values()) {
       controller.abort()
+    }
+    if (pending.length > 0) {
+      await Promise.allSettled(pending)
     }
     await stopLocal3DEngine()
 

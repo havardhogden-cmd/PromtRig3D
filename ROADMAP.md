@@ -2,13 +2,21 @@
 
 ## Hardware Target & Architecture
 - **Primary GPU Profile:** 12 GB VRAM (**RTX 4070 / 4070 Ti**).
-- **100% Local Stack:** Exclusively local **ComfyUI** (with optional local **Effigy**). All cloud providers and **Ollama** have been removed.
+- **100% Local Stack:** Exclusively local **ComfyUI**. Cloud providers, Ollama, and legacy proxy handlers have been removed.
 - **Lifecycle & VRAM Discipline:** ComfyUI auto-starts silently in the background when the app opens (if installed) and stops on `before-quit`. Only one GPU job runs at a time, with automatic `POST /free` VRAM clearing between jobs and live VRAM status in the bottom `StatusBar`.
-- **Storage & Uninstall:** Every project requires a real folder on disk (`project.prig.json`, `concepts/`, `models/`). Deleting a project permanently deletes its folder with a confirmation warning. Every model pack can be uninstalled individually or wiped via **Uninstall All** in Settings.
+- **Storage & Uninstall:** Every project requires a real folder on disk (`project.prig.json`, `concepts/`, `models/`, `exports/`). Deleting a project permanently deletes its folder with a confirmation warning. Every model pack can be uninstalled individually or wiped via **Uninstall All** in Settings.
 
 ---
 
 ## Completed
+- [x] **End-to-End Mutant Test Fixes:**
+  - Fixed static `.glb` import grounding bug (`rootInv` in `glbImporter.ts` undid scale normalization and `box.min.y = 0` grounding). All generated & imported meshes now rest cleanly on `Y = 0`.
+  - Updated `buildAutoRigWorkflow` to match real `ComfyUI-UniRig` MIA schemas (`UniRigLoadMesh` + `MIALoadModel` + `MIAAutoRig`), added `install.py` execution to custom-node installer (`local3DEngineManager.ts`), and added live `/object_info` verification (`detectComfyNodeCapabilities`) so Steps 4 & 5 never show false "Pack installed" status when nodes are not loaded in ComfyUI.
+  - Added honest experimental descriptions for `rig-mia` / `anim-hymotion`, removed the unused `refiner-hi3d` placeholder from Settings, and hid empty `Coming Soon` sections.
+  - Added real-world `m` + `cm` display and 1-click height presets (`Prop 0.5m`, `Weapon 1.1m`, `Human 1.8m`, `Boss 2.2m`, `Giant 2.8m`) in `InspectorPanel`.
+  - Clarified geometry-only LOD warning in Step 3 + added 1-click **Back to original PBR** button when viewing an `lod_*.glb` file.
+  - Adjusted poly-tier thresholds (`MOBILE ≤25k`, `GAME ≤80k`, `HERO ≤250k`, `HIGH >250k`) with an explanatory tooltip.
+  - Cleaned up `README.md` and `ROADMAP.md` to reflect a single source of truth.
 - [x] **100% Local Cleanup:** Removed all cloud providers (DeepSeek, Gemini, Puter.js, OpenRouter, NVIDIA NIM, Pollinations, Zhipu) and Ollama across `types/`, `store/`, `utils/`, and UI components.
 - [x] **Real Project Folders & Auto-Save:** Required folder selection in `ProjectHub`, auto-saves `project.prig.json`, `concepts/*_raw.png`, `concepts/*_cutout.png`, and `models/*.glb`, open-folder shortcut, permanent folder deletion with warning, and legacy `v1` project cache cleanup.
 - [x] **Guided English UI & Full-Viewport 2D Switcher:**
@@ -77,11 +85,102 @@
   - Added portable sibling folder detection (`<exeDir>/local-3d-engine`) for fresh writable packaged installs (while preserving existing `AppData/Roaming/promptrig3d/local-3d-engine` installs) and added `local-3d-engine/` to `.gitignore`.
   - Added a live **EN / NO** language toggle with inline SVG flags (`src/components/Toolbar/LanguageToggle.tsx`, `src/utils/i18n.ts`) across all UI views.
 
+- [x] **Professional Polish Pass (Stability, Viewport, Step 3 LOD, Branding & Tests):**
+  - Fixed `externalGeometryCache` GPU/RAM leak (`pruneExternalGeometries` / `disposeExternalGeometry` wired into `useEditorStore`).
+  - Removed leftover `/api/proxy` handler from `electron/main.ts` static server (strictly local).
+  - Added React `ErrorBoundary` (app & viewport scopes) plus WebGL `webglcontextlost`/`webglcontextrestored` recovery UI.
+  - Updated outdated `TRELLIS.2`/`Hi3D` labels in `StatusBar`, `PipelineBar`, and `AIChatPanel`, added EN/NO OOM/timeout diagnostics + one-click **Restart ComfyUI Engine** button.
+  - Added floating **Shading & Camera Bar** (`PBR | Clay | Albedo | Normal | Wire`, `Focus (F)`, `Front (1)`, `Side (3)`, `Top (7)`, and `LMB Orbit / Blender MMB` toggle).
+  - Added Step 2 **Seed control** (Random / Fixed + Lock last seed) and **Saved Versions (`models/*.glb`) Switcher** in Steps 2 & 3.
+  - Upgraded Step 3 with **Game-Readiness Inspector** (`inspectGameReadiness`) and **Local ComfyUI LOD / Decimate Optimizer** (`buildMeshOptimizeWorkflow`: `WeldVertices` → `FillHoles` → `DecimateMesh` → `MeshSmoothNormals`).
+  - Made `ExportModal` and `TopToolbar` honest about formats (`.GLB` **Best** PBR badge, `.FBX` ASCII no-texture/Blender warning, `.OBJ` geometry+UV note).
+  - Generated PromptRig3D app icon (`build/icon.png` / `build/icon.ico`), wired into `package.json` & `BrowserWindow`.
+  - Added Vitest unit tests in `src/utils/__tests__/` (`comfyUIClient`, `projectManager`, `meshValidator`, `i18n`).
+
+- [x] **Full 5-Step Pipeline, Rig/Animation Player & Beginner 1-Click Experience:**
+  - Added live **Skeleton (`SkeletonHelper`) + Animation playback (`AnimationMixer`)** in `glbImporter.ts`, `SceneNodeRenderer.tsx`, and a floating bottom-center player bar in `Viewport3D.tsx` (Show Bones, Play/Pause, Restart, Clip selector, Speed toggle), plus `animations` export in `exportUtils.ts`.
+  - Made **Step 4 (`ComfyUI-UniRig` — MIA + UniRig)** and **Step 5 (`ComfyUI-HyMotion` — HY-Motion 1.0 Lite)** installable custom-node packs in `local3DEngineManager.ts` (Git clone + embedded Python `pip install`).
+  - Replaced stub `buildAutoRigWorkflow` and `buildMotionWorkflow` with dynamic `/object_info` node discovery + friendly install/restart guidance.
+  - Added beginner-first **"What are you making?"** 1-click goal presets (`Character` / `Hero/Boss` / `Prop/Item` / `Creature`) across Steps 1–2, defaulted Step 1 characters to **A-Pose** (community best practice for Pixal3D/TRELLIS.2), added 1-click Mixamo bridge in Step 4, and 1-click animation presets (`Idle`, `Walk`, `Run`, `Attack`, `Jump`, `Wave`) in Step 5.
+
+- [x] **Full Audit Fixes, GLB→FBX PBR Preservation, Timeline Scrubber & Modular Panels:**
+  - Fixed the 5 root causes of GLB→FBX quality degradation: converted `ImageBitmap` donor PBR maps to `CanvasTexture` so WebGL honors `flipY`, preserved full `1.0` metalness (removed `0.65` clamp in `builderRunner.ts`), sanitized `.GLB` exports so selection glow / wireframe / shading overrides never leak into exported files or rigging uploads, always re-attached the latest pristine original `.glb` PBR donor (including on project reopen & Step 4 auto-rig), computed missing tangents on FBX meshes, and scaled UniRig `target_face_count` to match the model (50k–200k).
+  - Eliminated 4-second recursive `local-3d-engine/` disk scan in `StatusBar` (`getLocal3DDiskFreeGb`), removed dead `/api/proxy` fallback in `comfyUIClient.ts`, enforced `prepareVRAMForLocalJob` across Steps 1–5 (including BiRefNet), and added live material slider updates for rigged meshes plus live `MeshStandardMaterial` inspection in `inspectGameReadiness`.
+  - Fixed Electron backend & security: single-instance lock, awaited `before-quit` ComfyUI shutdown, dynamic ComfyUI port + no killing external ComfyUI, strict HTTP `206` range download fallback, `git checkout -- .` before `git pull` on patched custom nodes, localhost-only CORS/Host/Origin enforcement in `mcpServer.ts` (MCP persisted & off by default), `project.prig.json` safety guard in `deleteFolder`, `electron:dev --dev` flag, direct `zod` dep, and `build/icon.ico` in `build.files`.
+  - Fixed memory leaks (`URL.revokeObjectURL`, `donorSceneToDispose`, `resultGeom.dispose`, shallow `cloneSnapshot` sharing immutable base64 textures, stripping base64 textures on `riggedSceneId` nodes).
+  - Added Animation Timeline Scrubber in `Viewport3D.tsx`, Cancel button for pack downloads in `SettingsModal.tsx`, floating toast banner in `App.tsx`, `SavedModelsList` in Steps 2–5, strict `mia`/`unirig` node checks, complete `Shape Steps` options, and split `AIChatPanel.tsx` into `Step2MeshPanel`, `Step3TopoPanel`, `Step4RigPanel`, `Step5AnimPanel`, and `SavedModelsList`.
+  - Removed dead code (`aiClient.ts`, `importUtils.ts`, `buildHi3DRefineWorkflow`, `Effigy`, `captureMultiViewSnapshot`, `chatSessions`, `mesh3DTrack`, `refiner-hi3d`, `QUICK_PROMPTS`) and expanded Vitest coverage.
+
 ---
 
-## Next Steps (When Continuing)
+## Audit Handoff (2026-12-27 – Klar for Helium)
+
+Full 4-spors kodegjennomgang er ferdig. Følgende endringer er lagt inn i arbeidskatalogen. **Verifisert 2026-12-27:** `npm run typecheck` OK, `npm test` 33/33 bestått, `dist/` og `dist-electron/` er nyere enn siste kildeendring (Step 5 / HY-Motion er bevisst «Coming Soon»).
+
+### Fullført i denne revisjonen (Phase 1 + delvis Phase 2)
+- [x] **`src/utils/exportUtils.ts`:** Fikset Three.js r176 `Object3D.clone` / `SkeletonUtils.clone` krasj (`JSON.parse(JSON.stringify(userData))` ødela `originalMaterials` og `pbrTextures`), stripper interne `userData`-nøkler, dedupliserer `selectedIds`, nullstiller `SkinnedMesh` til bind pose før `pivotBottomCenter`, og kaster feil ved 0 synlige meshes (hindrer tom eksport fra Steg 1).
+- [x] **`src/utils/glbImporter.ts`:** Fikset VRAM-lekkasjer i `disposeObjectTree` (`originalMaterials`, alle texture slots, `ImageBitmap.close()`), `registerExternalGeometry` dispoing, delt `CanvasTexture`-cache for FBX donor ORM-maps (3× mindre VRAM), opprydding av erstattede FBX-teksturer, `computeTangents()` på ikke-indekserte FBX-meshes via sekvensiell indeks, støtte for `MeshPhongMaterial`/`MeshLambertMaterial` + donor i statisk FBX-import, `seenGeoms`-kloning mot use-after-free, og `disposeMaterialsOnly` på statisk GLB.
+- [x] **`src/utils/sceneRegistry.ts` & `src/utils/meshValidator.ts`:** `computeObjectBoundingBox` returnerer `null` på skjulte røtter, hopper over `SkeletonHelper`/`isViewportHelper`, og bruker transformert `geometry.boundingBox` (eller `SkinnedMesh.computeBoundingBox()`). `computeTotalTriangles` og `inspectGameReadiness` respekterer full foreldresynlighet, dedupliserer meshes, og leser `userData.originalMaterials` for PBR-badges i Clay/Albedo/Normal-modus.
+- [x] **`src/components/Viewport/SceneNodeRenderer.tsx` & `src/components/Viewport/Viewport3D.tsx`:** Unike `key` på material-branches (`clay`/`albedo`/`normal`/`pbr`) for ren shader-rekompilering (PBR↔Clay og Flat Shading), direkte `wireframe` på statisk `<meshStandardMaterial>` (fjernet `isHeavyMesh`/`edgesGeometry`-hack), memoized `setObjectRef`, scoped `animationSeekTime` selector, sync av `node.material` til rigged `originalMaterials` for Undo/Redo, `wireframe`-cleanup og `mixer.update(0)` + clamped seek. `Viewport3D`: `lastHandledCameraNonceRef` (fikser kamera-snap på klikk), `computeObjectBoundingBox` for `F/1/3/7`, og skjuler gizmo/selection-box på skjulte noder.
+- [x] **`src/utils/fbxExporter.ts`, `src/utils/objQuadExporter.ts`, `src/utils/builderRunner.ts`, `src/utils/builderHelpers.ts`, `src/utils/csgUtils.ts`:**
+  - `fbxExporter`: Guard mot manglende `position`, dekomponerer `matrixWorld` ved `parentModelId === 0`, ingen lekket fallback-material, lagt til `LayerElementMaterial`.
+  - `objQuadExporter`: UV-seam-sjekk og konveksitetssjekk før quad-sammenslåing, winding-flip ved negativ determinant.
+  - `builderRunner`: `sanitizeBuilderCode` stripper bare TS-typer i funksjon/arrow-parameterlister (ødelegger ikke `{ side: THREE.DoubleSide }`); world-space grounding på `result.position`; disponerer midlertidige geometrier/materialer/teksturer i `finally`.
+  - `builderHelpers`: Fikset invertert cap-winding i `organicCurve`; hevet `createPBRMaterial` metalness-cap fra `0.65` til `1.0`.
+  - `csgUtils`: Beregner manglende normaler, reverserer winding ved negativ determinant, returnerer feil ved tomt CSG-resultat, `finally`-dispose.
+- [x] **`src/utils/comfyUIClient.ts` (delvis):** `AbortSignal.any` for `timeoutMs`+`signal` i `comfyFetch`, retry på `TimeoutError` og avbrudd ved 10/15 feil i `pollComfyJob`, `interruptComfyJob` ved abort i sleep/fetch, fikset absolutt `/output/`-parsing for UniRig FBX, `cache: 'no-store'` i `downloadComfyOutput`, unik timestamp i `fbx_name` i `buildAutoRigWorkflow`, `useFillHoles` flyttet ut av `if (useRemeshSolid)`, og `UniRigPreviewRiggedMesh` lagt til i `detectComfyNodeCapabilities`/`buildAutoRigWorkflow`.
+- [x] **`src/utils/vramGuard.ts`:** Støtte for `comfyOpts: { pids, rootDir }` og `python_embeded\python`-matching (nøytralt navn `'ComfyUI'`), clamp av `externalAppsUsedMb` mot diskret GPU-bruk (iGPU-beskyttelse), og headroom-sjekk før `'tight'`-varsel.
+- [x] **`src/types/scene.ts` & `electron/mcpServer.ts`:** Fikset `sendMcpExportModelResponse` til `{ success, base64Data?, error? }` (rydd opp cast i `src/App.tsx`!), `closeAllConnections()` i `stop()`, `.glb`-only i `validateGlbOutputPath`, 10 MB body limit + HTTP 400 på ugyldig JSON, og Zod-validering på `/api/execute` og `/api/transform`.
+
+### Fullført i Phase 2–5 (verifisert)
+- [x] **`src/utils/comfyUIClient.ts`:** Legg til `useComfyBiRefNet?: boolean` i `buildDirect3DV3Workflow` (`LoadBackgroundRemovalModel` → `RemoveBackground` → `front_mask` til `Direct3DV3Conditioning`).
+- [x] **`electron/local3DEngineManager.ts`:**
+  - Eksporter `getManagedComfyPid()`.
+  - `startLocal3DEngine`: `startingPromise`-mutex, `proc.on('error')`, per-prosess `stoppedIntentionally` + identitetssjekk i `on('exit')`, bryt polling ved tidlig exit, returner `success: running && !lastComfyExitError`.
+  - `streamDownloadFile`/`streamSingleDownload`: per-nedlasting `AbortController` + `Promise.allSettled(workers)` før `fh.close()`/sletting/fallback, og valider `offset === end + 1` og `downloadedBytes === totalBytes` før `rename`.
+  - Serialisert manifest-skriving med unik temp-fil og fersk lesing i `installLocal3DPack`; strengere pakke-kompletthetssjekk (`downloadFiles` + `customNodeDir`); `spawn('tar', ...)` med abort; slett delvis klonet mappe uten `.git`; vent på aktive install-promises i `uninstall*`.
+- [x] **`electron/main.ts`:**
+  - Send `{ pids, rootDir }` fra `local3DEngineManager` inn i `buildGpuVramReport`.
+  - `dialog:chooseProjectFolder`: auto-suffix (`_2`, `_3`, ...) hvis mappen allerede finnes.
+  - `project:openFolder`: valider `path.isAbsolute` + `isDirectory()`; `try/catch` i `dialog:saveProject`/`openProject`; flytt `mcpServer.stop()` + `staticServer.close()` til `before-quit` (under `gotSingleInstanceLock`); fjern oppstarts-`error`-lytter i `startStaticDistServer` og `decodeURIComponent`.
+- [x] **`src/store/useEditorStore.ts`:**
+  - Bevar `conceptFileMap` i `removeProjectModelRefs` (active-deleted) og `newScene`.
+  - `importGlbBufferToScene`: legg til `recordHistory` (`false` ved `openProjectObject`) og `expectedProjectId` (sjekk etter async parse, rydd opp ved mismatch); fiks `split(/[/\\]/).pop()` i `openProjectObject`.
+  - Nullstill `animationSeekTime: null` ved clip/modell/prosjekt-bytte.
+  - `updateNodeMaterial`: muter kun `userData.originalMaterials` (ikke Clay override).
+  - Kall `pruneExternalGeometries` / `pruneRiggedScenes` ved `pushHistory`-eviction og `performCSG` (inkluder descendants i `toRemove`).
+  - `duplicateSelected`: filtrer til top-level røtter og `SkeletonUtils.clone` + ny `riggedSceneId` for rigged noder.
+  - `deleteProjectFromHub`: `await api.deleteProjectFolder` + feil-toast; `renameProjectInHub`: oppdater også `project.prig.json`.
+  - `scaleObjectToHeightCm`: respekter `locked`, og håndter child-mesh (skaler/ground rotgruppe).
+  - `setPipelineStage`: ikke sett `hasUnsavedChanges` / no-op på samme steg; `deleteSelected`: nullstill `importedGlbName`/`Url` når scenen blir tom.
+- [x] **`src/utils/projectManager.ts`:** Skaler ned `captureProjectThumbnail` (≤256px JPEG), dropp duplisert `referenceImage`/`historyImages` i `localStorage` for disk-prosjekter, og progressiv `QuotaExceededError`-fallback.
+- [x] **`src/utils/modelLineage.ts`:** Tidsstempel-vakt (`childTs < parentTs`) i single-base/single-rig fallbacks i `findDerivedModels` og `findParentModel`; fjern duplikatgren (linje 218–219).
+- [x] **`src/components/Chat/AIChatPanel.tsx` & Steg 2–5 / `SavedModelsList`:**
+  - Sjekk `{ success, error }` på **alle 7** `importGlbBufferToScene`-kall.
+  - Synkron `isStartingRef` + `let lockedGpu = false` i alle 5 GPU-handlers + `assertNotAborted` etter pre-queue `await`s + ikke-stale `vramWarning.action`.
+  - Captur `startedProjectId` og `sourceParentName` før jobben starter; nullstill lokal UI-state ved prosjektbytte; hold `<Concept2DPanel />` mounted med `hidden`.
+  - Abonner på `localEngineHealth.comfyui` for auto-refresh av pakker/noder; tillat Steg 4/5-klikk når `liveComfyNodes === null` (booting/offline).
+  - Send `useComfyBiRefNet: hasBiRefNet` i `handleRefineDirect3DV3`.
+  - Fiks `handleImportGlb`-filnavn (trailing timestamp), `replaceScene` på starter crate, `kind: 'rigged'` i Steg 4/5.
+  - Fiks lineage-kjeder (Steg 4 → base `.glb`, Steg 5 → `rigged_*.fbx`, Steg 3 "Back to original PBR" via `findParentModel`, prefix `fast_` for uteksturerte previews, sjekk `rootNode.name === filename` i Steg 4 shortcut).
+  - Reaktiv `gameReadiness` via `subscribeSceneRegistry`; auto-sync `assetGoal` presets og fallback `baseMeshModel` til `'trellis2'`; default `pixal3dFov` = `35`; clamp `targetTriangles` (5k–700k); monoton `jobPercent`.
+  - Deaktiver `SavedModelsList` (Load + Delete), Import og Restart-knapper under `isRunning`; send `onRestartEngine`/`isRestartingEngine` til `Step3TopoPanel`; fiks Mixamo copy (`.FBX`/`.OBJ`) i `Step4RigPanel` og `(.FBX / .GLB)` i `Step5AnimPanel`.
+- [x] **`src/components/Chat/Concept2DPanel.tsx`:** Kast `AbortError` videre i BiRefNet `catch`; synkron `isStartingRef`/`lockedGpu` + `AbortController`/`vramGuard`/Cancel i `handleRemoveBg`; tøm `prompt` etter `VramWarningModal`; sanitize `seed`; oppdater `basePromptMemory` først etter suksess; vis `statusText` under `isRemovingBg`; disable knapper under `isRemovingBg`/`activeLocalGpuJob`; reset lokal state ved prosjektbytte.
+- [x] **App Shell, Viewports, Modals & Toolbars:**
+  - `src/App.tsx`: Gate snarveier bak `activeProjectId`/åpne modaler/`pipelineStage !== 'concept_2d'` + `!ctrl && !alt` på `Shift+D`; StrictMode-guard på ComfyUI auto-start; synk MCP-status uten å kalle `setMcpConfig`; rydd opp `sendMcpExportModelResponse`-cast.
+  - `ProjectHub.tsx` & `TopToolbar.tsx`: **Viktig sikkerhetsfiks** — sett `projectFolder` kun når åpnet fil heter `project.prig.json`; bekreft `hasUnsavedChanges` før `openProject`; bytt til `mesh_3d` ved 3D-import; disable 3D-knapper i `concept_2d`; match PBR-donor etter lineage; `setTimeout` før `URL.revokeObjectURL`.
+  - `SettingsModal.tsx`: Behold `onLocal3DProgress`-abonnement når lukket; ikke scan disk per tastetrykk i `comfyuiUrl`; kall `refreshAvailableModelsAndEngines()` etter uninstall; disable knapper ved `busyAction !== null`.
+  - `VramWarningModal.tsx`: `disabled={isChecking}` på Proceed; håndter `!report.available` i stedet for grønn `"Ready to run!"`.
+  - `ExportModal.tsx`: Strip ext + sanitize `defaultName`, reset `error`/`selectedOnly` ved åpning, blokker/advar i `concept_2d`, `setTimeout` før `URL.revokeObjectURL`.
+  - `StatusBar.tsx`: Vis ekte `localEngineHealth.comfyui`-status, vis `diskFreeGb`, in-flight mutex i `pollVram`, skjul 3D-dims i `concept_2d`.
+  - `Concept2DViewport.tsx`: `window` `paste`-lytter, `AbortController` + `activeProjectId`-vakt i `handleRemoveBg`, fallback kun når `hasBiRefNet`.
+  - `InspectorPanel.tsx` & `OutlinerPanel.tsx`: Respekter `locked`, ikke overskriv `targetHeightInput` under fokus, `recordHistory = true` for material-sliders, `Object.keys(...).length > 0` på `parameters`; klikk utenfor/`Escape` på primitive-meny og `stopPropagation` på `onDoubleClick` i `OutlinerPanel`.
+- [x] **Phase 5 – Tester, bygg & oppstart:** Lagt til regresjonstester (`coreFixes.test.ts`, `vramGuard.test.ts`, `modelLineage.test.ts`, `comfyUIClient.test.ts`), rettet `csgUtils.ts` + testene, og verifisert `npm run typecheck`, `npm test` (33/33 bestått), `npm run build` og oppstart med `npx electron .`.
+
+---
+
+## Next Steps (External Tools / Optional Future Upgrades)
 - [ ] **Step 3 – Auto-Retopo to Clean Quads:** Add optional 1-click retopology from high-poly triangle mesh to clean animation-ready quad edge-flow (e.g. `AutoRemesher` CLI / Blender `QuadriFlow` / `ReQuad`), plus normal-map bake from the raw high-poly mesh.
 - [ ] **Optional Multi-View Pixal3D:** Consider adding `pixal3d_multiview_int8_convrot.safetensors` (~5.3 GB) for 4-view reconstruction when higher back/side fidelity is needed.
-- [ ] **Hi3D v1.0 Custom Nodes (AeroX 6 GB INT8):** Install `Aero-Ex-ComfyUI-Hi3D` into `ComfyUI/custom_nodes/` for monster/creature detail refinement.
-- [ ] **Step 4 – Rigging:** Wire **MIA (Make It Animatable)** or `ComfyUI-UniRig` custom nodes & weights in ComfyUI.
-- [ ] **Step 5 – Animation:** Wire **HY-Motion 1.0 Lite** custom nodes & weights in ComfyUI + `.FBX` export.
+- [ ] **Binary `.FBX` Export with Rig & Animations:** Currently `.GLB` is the full-fidelity export format; add binary FBX export (e.g. via Blender/bpy bridge) if needed for legacy pipelines.
+- [ ] **Windows Release Build:** Run `npm run dist:win` to generate portable + NSIS `.exe` in `release/`.

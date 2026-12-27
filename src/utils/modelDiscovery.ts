@@ -13,8 +13,8 @@ async function fetchWithTimeout(url: string, timeoutMs = 4000): Promise<Response
 }
 
 /**
- * Checks only local GPU engines (ComfyUI and optional Effigy).
- * Zero cloud requests, zero Ollama requests.
+ * Checks the local ComfyUI GPU engine only.
+ * Zero cloud requests, zero Ollama/Effigy requests.
  */
 export async function refreshAvailableModelsAndEngines(): Promise<void> {
   if (inFlightDiscovery) return inFlightDiscovery
@@ -34,23 +34,8 @@ export async function refreshAvailableModelsAndEngines(): Promise<void> {
         comfyOnline = false
       }
 
-      const effigyBase = (settings.effigyUrl || 'http://127.0.0.1:8000').replace(/\/+$/, '')
-      let effigyOnline = false
-      try {
-        const res = await fetchWithTimeout(`${effigyBase}/health`, 2500)
-        effigyOnline = res.ok
-      } catch {
-        try {
-          const resRoot = await fetchWithTimeout(`${effigyBase}/`, 2500)
-          effigyOnline = resRoot.ok
-        } catch {
-          effigyOnline = false
-        }
-      }
-
       useEditorStore.getState().setLocalEngineHealth({
-        comfyui: comfyOnline ? 'online' : 'offline',
-        effigy: effigyOnline ? 'online' : 'offline'
+        comfyui: comfyOnline ? 'online' : 'offline'
       })
     } finally {
       useEditorStore.getState().setModelSyncStatus({

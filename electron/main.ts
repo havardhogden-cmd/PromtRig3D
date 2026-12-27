@@ -1,17 +1,22 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import path from 'node:path'
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { PromptRig3DMcpServer, RendererBridge } from './mcpServer'
+import { buildGpuVramReport, RawGpuProcessSample } from '../src/utils/vramGuard'
 import {
   cancelLocal3DInstall,
   chooseLocal3DFolder,
+  getConfiguredLocal3DDir,
+  getLocal3DDiskFreeGb,
   getLocal3DEngineLogs,
   getLocal3DEngineStatus,
   getLocal3DStorageInfo,
+  getManagedComfyPid,
   installLocal3DPack,
   LOCAL_3D_PACKS,
   Local3DPackId,
@@ -28,6 +33,19 @@ let mainWindow: BrowserWindow | null = null
 let mcpServer: PromptRig3DMcpServer | null = null
 let staticServer: http.Server | null = null
 let staticServerUrl: string | null = null
+let isQuitting = false
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.focus()
+    }
+  })
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -48,87 +66,14 @@ async function startStaticDistServer(): Promise<string> {
 
   const server = http.createServer(async (req, res) => {
     try {
-      const reqPath = (req.url ?? '/').split('?')[0]
-
-      if (reqPath === '/api/proxy') {
-        if (req.method === 'OPTIONS') {
-          res.writeHead(204, {
-            'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'POST, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type'
-          })
-          res.end()
-          return
-        }
-        if (req.method === 'POST') {
-          const chunks: Buffer[] = []
-          for await (const chunk of req) {
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-          }
-          const payload = JSON.parse(Buffer.concat(chunks).toString('utf-8')) as {
-            url?: string
-            method?: 'GET' | 'POST'
-            headers?: Record<string, string>
-            body?: unknown
-          }
-          const targetUrl = payload.url ?? ''
-          if (!targetUrl.startsWith('https://') && !targetUrl.startsWith('http://')) {
-            res.writeHead(400, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ error: 'Invalid proxy target URL' }))
-            return
-          }
-
-          const method = payload.method === 'GET' ? 'GET' : 'POST'
-          const controller = new AbortController()
-          req.on('close', () => controller.abort())
-
-          try {
-            const upstream = await fetch(targetUrl, {
-              method,
-              headers: payload.headers ?? { 'Content-Type': 'application/json' },
-              ...(method === 'POST' ? { body: JSON.stringify(payload.body ?? {}) } : {}),
-              signal: controller.signal
-            })
-
-            const outHeaders: Record<string, string> = {
-              'Content-Type': upstream.headers.get('content-type') ?? 'application/json',
-              'Access-Control-Allow-Origin': '*'
-            }
-            for (const h of [
-              'x-ratelimit-remaining-requests',
-              'x-ratelimit-limit-requests',
-              'x-ratelimit-remaining-tokens'
-            ]) {
-              const val = upstream.headers.get(h)
-              if (val) outHeaders[h] = val
-            }
-
-            res.writeHead(upstream.status, outHeaders)
-            if (upstream.body) {
-              const reader = upstream.body.getReader()
-              while (true) {
-                const { done, value } = await reader.read()
-                if (done) break
-                if (value) res.write(Buffer.from(value))
-              }
-            }
-            res.end()
-          } catch (proxyErr) {
-            if (!res.headersSent) {
-              res.writeHead(502, { 'Content-Type': 'application/json' })
-              res.end(
-                JSON.stringify({
-                  error: {
-                    message: proxyErr instanceof Error ? proxyErr.message : String(proxyErr)
-                  }
-                })
-              )
-            } else {
-              res.end()
-            }
-          }
-          return
-        }
+      const rawPath = (req.url ?? '/').split('?')[0]
+      let reqPath = rawPath
+      try {
+        reqPath = decodeURIComponent(rawPath)
+      } catch {
+        res.writeHead(400)
+        res.end('Bad request')
+        return
       }
 
       const safeRel = path.normalize(reqPath === '/' ? 'index.html' : reqPath).replace(/^(\.\.[/\\])+/, '')
@@ -157,8 +102,10 @@ async function startStaticDistServer(): Promise<string> {
 
   const listenOnPort = (port: number) =>
     new Promise<number>((resolve, reject) => {
-      server.once('error', reject)
+      const onError = (err: Error) => reject(err)
+      server.once('error', onError)
       server.listen(port, '127.0.0.1', () => {
+        server.removeListener('error', onError)
         const addr = server.address()
         resolve(typeof addr === 'object' && addr ? addr.port : port)
       })
@@ -224,6 +171,7 @@ function registerIpcResponse(responseChannel: string) {
 }
 
 async function createWindow() {
+  const iconPath = path.join(__dirname, '../build/icon.ico')
   mainWindow = new BrowserWindow({
     width: 1520,
     height: 940,
@@ -232,6 +180,7 @@ async function createWindow() {
     backgroundColor: '#0b0f17',
     title: 'PromptRig3D',
     autoHideMenuBar: true,
+    ...(fsSync.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -248,7 +197,7 @@ async function createWindow() {
 
   if (process.env.VITE_DEV_SERVER_URL) {
     await mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL)
-  } else if (!app.isPackaged && process.env.ELECTRON_DEV === '1') {
+  } else if (!app.isPackaged && (process.env.ELECTRON_DEV === '1' || process.argv.includes('--dev'))) {
     await mainWindow.loadURL('http://localhost:5173')
   } else {
     const url = await startStaticDistServer()
@@ -268,6 +217,8 @@ const rendererBridge: RendererBridge = {
 }
 
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return
+
   registerIpcResponse('mcp:getSceneState:response')
   registerIpcResponse('mcp:executeBuilder:response')
   registerIpcResponse('mcp:transformObject:response')
@@ -280,15 +231,19 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('dialog:saveProject', async (_event, jsonContent: string, defaultName = 'project.promptrig3d.json') => {
-    if (!mainWindow) return { canceled: true }
-    const result = await dialog.showSaveDialog(mainWindow, {
-      title: 'Save PromptRig3D Project',
-      defaultPath: defaultName,
-      filters: [{ name: 'PromptRig3D Project', extensions: ['json'] }]
-    })
-    if (result.canceled || !result.filePath) return { canceled: true }
-    await fs.writeFile(result.filePath, jsonContent, 'utf-8')
-    return { canceled: false, filePath: result.filePath }
+    try {
+      if (!mainWindow) return { canceled: true }
+      const result = await dialog.showSaveDialog(mainWindow, {
+        title: 'Save PromptRig3D Project',
+        defaultPath: defaultName,
+        filters: [{ name: 'PromptRig3D Project', extensions: ['json'] }]
+      })
+      if (result.canceled || !result.filePath) return { canceled: true }
+      await fs.writeFile(result.filePath, jsonContent, 'utf-8')
+      return { canceled: false, filePath: result.filePath }
+    } catch (err) {
+      return { canceled: false, error: err instanceof Error ? err.message : String(err) }
+    }
   })
 
   const getProjectsConfigPath = () => path.join(app.getPath('userData'), 'projects-config.json')
@@ -333,27 +288,31 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('dialog:openProject', async () => {
-    if (!mainWindow) return { canceled: true }
-    const defProj = await getDefaultProjectsDir()
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'Open PromptRig3D Project or 3D Model',
-      defaultPath: defProj.path,
-      properties: ['openFile'],
-      filters: [
-        { name: 'Project & 3D Models', extensions: ['json', 'glb', 'gltf', 'fbx'] },
-        { name: 'PromptRig3D Project', extensions: ['json'] },
-        { name: '3D Models (.glb, .gltf, .fbx)', extensions: ['glb', 'gltf', 'fbx'] }
-      ]
-    })
-    if (result.canceled || result.filePaths.length === 0) return { canceled: true }
-    const filePath = result.filePaths[0]
-    const ext = path.extname(filePath).toLowerCase()
-    if (ext === '.json') {
-      const content = await fs.readFile(filePath, 'utf-8')
-      return { canceled: false, content, filePath }
+    try {
+      if (!mainWindow) return { canceled: true }
+      const defProj = await getDefaultProjectsDir()
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: 'Open PromptRig3D Project or 3D Model',
+        defaultPath: defProj.path,
+        properties: ['openFile'],
+        filters: [
+          { name: 'Project & 3D Models', extensions: ['json', 'glb', 'gltf', 'fbx'] },
+          { name: 'PromptRig3D Project', extensions: ['json'] },
+          { name: '3D Models (.glb, .gltf, .fbx)', extensions: ['glb', 'gltf', 'fbx'] }
+        ]
+      })
+      if (result.canceled || result.filePaths.length === 0) return { canceled: true }
+      const filePath = result.filePaths[0]
+      const ext = path.extname(filePath).toLowerCase()
+      if (ext === '.json') {
+        const content = await fs.readFile(filePath, 'utf-8')
+        return { canceled: false, content, filePath }
+      }
+      const buf = await fs.readFile(filePath)
+      return { canceled: false, base64Data: buf.toString('base64'), filePath }
+    } catch (err) {
+      return { canceled: false, error: err instanceof Error ? err.message : String(err) }
     }
-    const buf = await fs.readFile(filePath)
-    return { canceled: false, base64Data: buf.toString('base64'), filePath }
   })
 
   ipcMain.handle('dialog:chooseProjectFolder', async (_event, projectName?: string) => {
@@ -372,7 +331,12 @@ app.whenReady().then(async () => {
       .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
       .replace(/\s+/g, '_')
       .slice(0, 64) || 'PromptRig3D_Project'
-    const projectFolder = path.join(parentDir, cleanFolder)
+    let projectFolder = path.join(parentDir, cleanFolder)
+    let suffix = 2
+    while (fsSync.existsSync(projectFolder)) {
+      projectFolder = path.join(parentDir, `${cleanFolder}_${suffix}`)
+      suffix++
+    }
     await fs.mkdir(path.join(projectFolder, 'concepts'), { recursive: true })
     await fs.mkdir(path.join(projectFolder, 'models'), { recursive: true })
     await fs.mkdir(path.join(projectFolder, 'exports'), { recursive: true })
@@ -400,11 +364,42 @@ app.whenReady().then(async () => {
       }
       const resolved = path.resolve(folderPath)
       const root = path.parse(resolved).root
-      const home = path.resolve(app.getPath('home'))
-      if (resolved === root || resolved === home || resolved.length <= root.length + 2) {
-        return { success: false, error: 'Refusing to delete a root or home directory.' }
+      const protectedDirs = [
+        root,
+        path.resolve(app.getPath('home')),
+        path.resolve(app.getPath('documents')),
+        path.resolve(app.getPath('desktop')),
+        path.resolve(app.getPath('downloads')),
+        path.resolve(app.getPath('userData')),
+        path.resolve(app.getAppPath())
+      ]
+      if (
+        protectedDirs.some((dir) => resolved.toLowerCase() === dir.toLowerCase()) ||
+        resolved.length <= root.length + 2
+      ) {
+        return { success: false, error: 'Refusing to delete a protected or root directory.' }
       }
-      await fs.rm(resolved, { recursive: true, force: true })
+      const exists = await fs.access(resolved).then(() => true).catch(() => false)
+      if (!exists) {
+        return { success: true }
+      }
+      const hasMarker = await fs
+        .access(path.join(resolved, 'project.prig.json'))
+        .then(() => true)
+        .catch(() => false)
+      if (!hasMarker) {
+        // Allow projects that were created but never saved: folder only holds our own subfolders.
+        const entries = await fs.readdir(resolved).catch(() => ['?'])
+        const ownEntries = new Set(['concepts', 'models', 'exports', 'project.prig.json'])
+        if (entries.some((e) => !ownEntries.has(e))) {
+          return { success: false, error: 'Refusing to delete folder without project.prig.json.' }
+        }
+      }
+      await fs.rm(resolved, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
+      const stillThere = await fs.access(resolved).then(() => true).catch(() => false)
+      if (stillThere) {
+        return { success: false, error: 'Folder could not be fully deleted (a file may be in use).' }
+      }
       return { success: true }
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) }
@@ -413,7 +408,13 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('project:openFolder', async (_event, folderPath: string) => {
     try {
-      if (!folderPath) return { success: false, error: 'No project folder set.' }
+      if (!folderPath || !path.isAbsolute(folderPath)) {
+        return { success: false, error: 'Invalid or missing project folder path.' }
+      }
+      const stat = await fs.stat(folderPath).catch(() => null)
+      if (!stat || !stat.isDirectory()) {
+        return { success: false, error: 'Project folder does not exist.' }
+      }
       const err = await shell.openPath(folderPath)
       return err ? { success: false, error: err } : { success: true }
     } catch (err) {
@@ -469,6 +470,31 @@ app.whenReady().then(async () => {
         const buf = await fs.readFile(filePath)
         const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
         return { success: true, data: ab }
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'project:deleteAsset',
+    async (
+      _event,
+      folderPath: string,
+      subfolder: 'concepts' | 'models' | 'exports',
+      filename: string
+    ) => {
+      try {
+        if (!folderPath || !path.isAbsolute(folderPath)) {
+          return { success: false, error: 'Invalid project folder path.' }
+        }
+        const safeSub = ['concepts', 'models', 'exports'].includes(subfolder)
+          ? subfolder
+          : 'models'
+        const safeName = path.basename(filename)
+        const filePath = path.join(folderPath, safeSub, safeName)
+        await fs.rm(filePath, { force: true })
+        return { success: true }
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) }
       }
@@ -538,19 +564,45 @@ app.whenReady().then(async () => {
     }
   )
 
+  const getMcpConfigPath = () => path.join(app.getPath('userData'), 'mcp-config.json')
+  const loadMcpConfig = async (): Promise<{ enabled: boolean; port: number }> => {
+    try {
+      const raw = await fs.readFile(getMcpConfigPath(), 'utf-8')
+      const parsed = JSON.parse(raw) as { enabled?: boolean; port?: number }
+      const port =
+        typeof parsed.port === 'number' && Number.isFinite(parsed.port) && parsed.port > 0 && parsed.port < 65536
+          ? Math.round(parsed.port)
+          : 3845
+      return { enabled: parsed.enabled === true, port }
+    } catch {
+      return { enabled: false, port: 3845 }
+    }
+  }
+  const saveMcpConfig = async (enabled: boolean, port: number): Promise<void> => {
+    await fs.writeFile(getMcpConfigPath(), JSON.stringify({ enabled, port }, null, 2), 'utf-8')
+  }
+
+  const initialMcp = await loadMcpConfig()
   mcpServer = new PromptRig3DMcpServer(rendererBridge)
-  await mcpServer.start(3845)
+  if (initialMcp.enabled) {
+    await mcpServer.start(initialMcp.port)
+  }
 
   ipcMain.handle('mcp:getStatus', () => {
-    return mcpServer ? mcpServer.getStatus() : { running: false, port: 3845, host: '127.0.0.1' }
+    return mcpServer ? mcpServer.getStatus() : { running: false, port: initialMcp.port, host: '127.0.0.1' }
   })
 
   ipcMain.handle('mcp:setConfig', async (_event, enabled: boolean, port: number) => {
-    if (!mcpServer) return { running: false, port, host: '127.0.0.1' }
+    const safePort =
+      typeof port === 'number' && Number.isFinite(port) && port > 0 && port < 65536
+        ? Math.round(port)
+        : 3845
+    await saveMcpConfig(enabled === true, safePort).catch(() => {})
+    if (!mcpServer) return { running: false, port: safePort, host: '127.0.0.1' }
     if (!enabled) {
       await mcpServer.stop()
     } else {
-      await mcpServer.restart(port)
+      await mcpServer.restart(safePort)
     }
     return mcpServer.getStatus()
   })
@@ -588,8 +640,7 @@ app.whenReady().then(async () => {
 
     let diskFreeGb: number | null = null
     try {
-      const storage = await getLocal3DStorageInfo()
-      diskFreeGb = storage.diskFreeGb
+      diskFreeGb = await getLocal3DDiskFreeGb()
     } catch {
       diskFreeGb = null
     }
@@ -601,6 +652,93 @@ app.whenReady().then(async () => {
       gpu,
       diskFreeGb
     }
+  })
+
+  ipcMain.handle('localEngine:getGpuVramReport', async () => {
+    let gpuInfo: { name: string; totalMb: number; usedMb: number; freeMb: number } | null = null
+    try {
+      const { stdout } = await execFileAsync(
+        'nvidia-smi',
+        ['--query-gpu=name,memory.total,memory.used,memory.free', '--format=csv,noheader,nounits'],
+        { timeout: 2500, windowsHide: true }
+      )
+      const firstLine = stdout.split(/\r?\n/).find((l) => l.trim().length > 0)
+      if (firstLine) {
+        const [namePart, totalMbStr, usedMbStr, freeMbStr] = firstLine.split(',').map((s) => s.trim())
+        const totalMb = Number(totalMbStr)
+        const usedMb = Number(usedMbStr)
+        const freeMb = Number(freeMbStr)
+        if (namePart && Number.isFinite(totalMb) && totalMb > 0) {
+          gpuInfo = {
+            name: namePart,
+            totalMb,
+            usedMb: Number.isFinite(usedMb) ? usedMb : 0,
+            freeMb: Number.isFinite(freeMb) ? freeMb : Math.max(0, totalMb - (Number.isFinite(usedMb) ? usedMb : 0))
+          }
+        }
+      }
+    } catch {
+      gpuInfo = null
+    }
+
+    const samples: RawGpuProcessSample[] = []
+    if (gpuInfo && process.platform === 'win32') {
+      const psScript = [
+        '$byPid = @{}',
+        "$counters = (Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples",
+        'foreach ($c in $counters) {',
+        '  if ($c.CookedValue -lt 10485760) { continue }',
+        "  $m = [regex]::Match($c.InstanceName, 'pid_(\\d+)')",
+        '  if (-not $m.Success) { continue }',
+        '  $procId = [int]$m.Groups[1].Value',
+        '  if ($byPid.ContainsKey($procId)) { $byPid[$procId] += $c.CookedValue } else { $byPid[$procId] = $c.CookedValue }',
+        '}',
+        '$rows = foreach ($k in $byPid.Keys) {',
+        '  $proc = Get-Process -Id $k -ErrorAction SilentlyContinue',
+        '  if (-not $proc) { continue }',
+        '  $exePath = ""',
+        '  try { $exePath = $proc.Path } catch {}',
+        '  [pscustomobject]@{ pid = [int]$k; processName = [string]$proc.ProcessName; exePath = [string]$exePath; windowTitle = [string]$proc.MainWindowTitle; vramMb = [math]::Round($byPid[$k] / 1MB, 1) }',
+        '}',
+        'ConvertTo-Json -InputObject @($rows) -Compress'
+      ].join('; ')
+
+      try {
+        const { stdout } = await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command', psScript],
+          { timeout: 4500, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }
+        )
+        const trimmed = stdout.trim()
+        if (trimmed) {
+          const parsed = JSON.parse(trimmed) as unknown
+          const arr = Array.isArray(parsed) ? parsed : [parsed]
+          for (const item of arr) {
+            if (!item || typeof item !== 'object') continue
+            const rec = item as Partial<RawGpuProcessSample>
+            if (typeof rec.pid === 'number' && typeof rec.vramMb === 'number') {
+              samples.push({
+                pid: rec.pid,
+                processName: String(rec.processName || ''),
+                exePath: rec.exePath ? String(rec.exePath) : undefined,
+                windowTitle: rec.windowTitle ? String(rec.windowTitle) : undefined,
+                vramMb: rec.vramMb
+              })
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: still return GPU total/used/free
+      }
+    }
+
+    const selfPids = [process.pid, ...app.getAppMetrics().map((m) => m.pid)]
+    const managedPid = getManagedComfyPid()
+    const configured = await getConfiguredLocal3DDir().catch(() => null)
+    return buildGpuVramReport(gpuInfo, samples, selfPids, {
+      pids: managedPid !== null ? [managedPid] : [],
+      rootDir: configured?.path
+    })
   })
 
   // Local 3D Engine & Model Pack Manager (ComfyUI)
@@ -636,18 +774,24 @@ app.whenReady().then(async () => {
   })
 })
 
-app.on('before-quit', () => {
-  void stopLocal3DEngine()
-})
-
-app.on('window-all-closed', async () => {
+app.on('before-quit', (event) => {
+  if (!gotSingleInstanceLock) return
+  if (isQuitting) return
+  isQuitting = true
+  event.preventDefault()
+  const cleanupTasks: Array<Promise<unknown>> = [stopLocal3DEngine()]
   if (mcpServer) {
-    await mcpServer.stop()
+    cleanupTasks.push(mcpServer.stop())
+    mcpServer = null
   }
   if (staticServer) {
     staticServer.close()
     staticServer = null
   }
+  void Promise.allSettled(cleanupTasks).finally(() => app.quit())
+})
+
+app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit()
   }

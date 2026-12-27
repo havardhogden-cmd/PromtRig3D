@@ -32,6 +32,7 @@ export const SettingsModal: React.FC = () => {
   const settings = useEditorStore((s) => s.settings)
   const updateSettings = useEditorStore((s) => s.updateSettings)
   const localEngineHealth = useEditorStore((s) => s.localEngineHealth)
+  const mcpStatus = useEditorStore((s) => s.mcpStatus)
   const lang = settings.language
 
   const [packs, setPacks] = useState<Local3DPackDefinition[]>([])
@@ -40,11 +41,12 @@ export const SettingsModal: React.FC = () => {
   const [defaultProjectsDir, setDefaultProjectsDir] = useState<string>('')
   const [progressMap, setProgressMap] = useState<Partial<Record<Local3DPackId, Local3DInstallProgress>>>({})
   const [selectedOptional, setSelectedOptional] = useState<Set<Local3DPackId>>(
-    () => new Set<Local3DPackId>(['img2d-birefnet'])
+    () => new Set<Local3DPackId>(['img2d-zimage', 'img2d-birefnet', 'rig-mia'])
   )
   const [logs, setLogs] = useState<string[]>([])
   const [showLogs, setShowLogs] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [isLoadingInitial, setIsLoadingInitial] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
 
   const api = window.promptrig3d
@@ -75,25 +77,40 @@ export const SettingsModal: React.FC = () => {
 
   useEffect(() => {
     if (!open) return
-    void refreshLocal3D()
-    if (!api?.onLocal3DProgress) return
+    let active = true
+    if (packs.length === 0) setIsLoadingInitial(true)
+    void refreshLocal3D().finally(() => {
+      if (active) setIsLoadingInitial(false)
+    })
+    if (!api?.onLocal3DProgress) {
+      return () => {
+        active = false
+      }
+    }
     const off = api.onLocal3DProgress((prog) => {
       setProgressMap((prev) => ({ ...prev, [prog.packId]: prog }))
       if (prog.done || prog.error) {
         void refreshLocal3D()
       }
     })
-    return () => off()
-  }, [open, api, refreshLocal3D])
+    return () => {
+      active = false
+      off()
+    }
+  }, [open, api, refreshLocal3D, packs.length])
 
   if (!open) return null
 
   const installedIds = new Set((status?.installedPacks ?? []).map((p) => p.id))
   const coreReady = installedIds.has('comfyui-core')
   const requiredPacks = packs.filter((p) => p.requirement === 'required')
-  const optionalPacks = packs.filter(
-    (p) => p.requirement === 'recommended' || p.requirement === 'optional'
-  )
+  const optionalPacks = packs
+    .filter((p) => p.requirement === 'recommended' || p.requirement === 'optional')
+    .sort((a, b) => {
+      if (a.requirement === 'recommended' && b.requirement !== 'recommended') return -1
+      if (b.requirement === 'recommended' && a.requirement !== 'recommended') return 1
+      return 0
+    })
   const comingSoonPacks = packs.filter((p) => p.requirement === 'coming_soon')
 
   const isPackChecked = (pack: Local3DPackDefinition): boolean => {
@@ -322,7 +339,7 @@ export const SettingsModal: React.FC = () => {
           )}
         </div>
 
-        <div className="shrink-0 pt-0.5">
+        <div className="shrink-0 pt-0.5 flex flex-col gap-1">
           {isInstalled ? (
             <button
               type="button"
@@ -338,10 +355,19 @@ export const SettingsModal: React.FC = () => {
               <Clock className="w-3 h-3" />
               {t(lang, 'Soon', 'Snart')}
             </span>
+          ) : isInstalling ? (
+            <button
+              type="button"
+              onClick={() => void api?.cancelLocal3DInstall(pack.id)}
+              className="px-2.5 py-1 rounded bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-700/70 text-[10px] font-medium flex items-center gap-1 transition"
+            >
+              <Square className="w-3 h-3" />
+              {t(lang, 'Cancel', 'Avbryt')}
+            </button>
           ) : (
             <button
               type="button"
-              disabled={Boolean(isInstalling) || isBatchBusy || missingCore}
+              disabled={isBatchBusy || missingCore}
               onClick={() => void handleInstallPack(pack.id)}
               className="px-2.5 py-1 rounded bg-slate-800 hover:bg-sky-600 disabled:opacity-40 text-slate-100 border border-slate-700 hover:border-sky-500 text-[10px] font-medium flex items-center gap-1 transition"
               title={
@@ -350,12 +376,8 @@ export const SettingsModal: React.FC = () => {
                   : t(lang, 'Install this pack only', 'Installer bare denne pakken')
               }
             >
-              {isInstalling ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <Download className="w-3 h-3" />
-              )}
-              {isInstalling ? t(lang, 'Installing...', 'Installerer...') : t(lang, 'Install', 'Installer')}
+              <Download className="w-3 h-3" />
+              {t(lang, 'Install', 'Installer')}
             </button>
           )}
         </div>
@@ -398,6 +420,15 @@ export const SettingsModal: React.FC = () => {
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {isLoadingInitial ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-300">
+              <Loader2 className="w-7 h-7 animate-spin text-sky-400" />
+              <div className="text-xs font-medium">
+                {t(lang, 'Loading settings & model packs...', 'Laster innstillinger og modellpakker...')}
+              </div>
+            </div>
+          ) : (
+            <>
           {feedback && (
             <div className="rounded-lg border border-sky-700/60 bg-sky-950/40 px-3 py-2 text-[11px] text-sky-200">
               {feedback}
@@ -468,24 +499,13 @@ export const SettingsModal: React.FC = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <label className="space-y-1">
+            <div>
+              <label className="space-y-1 block">
                 <span className="text-[10px] text-slate-400">ComfyUI URL</span>
                 <input
                   type="text"
                   value={settings.comfyuiUrl}
                   onChange={(e) => updateSettings({ comfyuiUrl: e.target.value })}
-                  className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-100"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[10px] text-slate-400">
-                  {t(lang, 'Optional Effigy URL (Rig/Anim)', 'Valgfri Effigy URL (Rig/Anim)')}
-                </span>
-                <input
-                  type="text"
-                  value={settings.effigyUrl}
-                  onChange={(e) => updateSettings({ effigyUrl: e.target.value })}
                   className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-100"
                 />
               </label>
@@ -702,29 +722,42 @@ export const SettingsModal: React.FC = () => {
             </div>
 
             {/* Coming Soon */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-300/90">
-                {t(
-                  lang,
-                  'Coming Soon (Untested / Pending Nodes)',
-                  'Kommer snart (Ikke testet / Venter på nodes)'
-                )}
+            {comingSoonPacks.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-300/90">
+                  {t(
+                    lang,
+                    'Coming Soon (Untested / Pending Nodes)',
+                    'Kommer snart (Ikke testet / Venter på nodes)'
+                  )}
+                </div>
+                {comingSoonPacks.map(renderPackCard)}
               </div>
-              {comingSoonPacks.map(renderPackCard)}
-            </div>
+            )}
           </section>
+            </>
+          )}
 
           {/* MCP Server */}
           <section className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 flex items-center justify-between">
             <div>
-              <div className="text-xs font-semibold text-slate-100">
-                {t(lang, 'Local MCP Server', 'Lokal MCP-server')}
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+                <span>{t(lang, 'Local MCP Server', 'Lokal MCP-server')}</span>
+                <span
+                  className={`text-[9px] font-medium px-1.5 py-0.5 rounded border ${
+                    mcpStatus.running
+                      ? 'bg-emerald-950/70 border-emerald-700/70 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {mcpStatus.running ? t(lang, 'Running', 'Kjører') : t(lang, 'Off', 'Av')}
+                </span>
               </div>
               <div className="text-[10px] text-slate-400">
                 {t(
                   lang,
-                  `Allows external tools on 127.0.0.1:${settings.mcpPort} to inspect/export the scene.`,
-                  `Lar eksterne verktøy på 127.0.0.1:${settings.mcpPort} lese/eksportere scenen.`
+                  `Off by default. When enabled, allows local tools on 127.0.0.1:${settings.mcpPort} to inspect/export the scene.`,
+                  `Av som standard. Når på, lar lokale verktøy på 127.0.0.1:${settings.mcpPort} lese/eksportere scenen.`
                 )}
               </div>
             </div>

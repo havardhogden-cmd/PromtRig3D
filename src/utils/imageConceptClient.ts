@@ -1,7 +1,7 @@
 export interface Concept2DModelOption {
   id: string
   label: string
-  provider: 'comfyui' | 'effigy'
+  provider: 'comfyui'
   isLocal?: boolean
 }
 

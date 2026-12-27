@@ -346,7 +346,7 @@ export const builderHelpers = {
    */
   createPBRMaterial(options: CreatePBRMaterialOptions = {}): THREE.MeshStandardMaterial {
     let color = options.color ?? '#64748b'
-    const metalness = Math.min(0.65, Math.max(0, options.metalness ?? 0.3))
+    const metalness = Math.min(1, Math.max(0, options.metalness ?? 0.3))
     const roughness = options.roughness ?? 0.5
     const pattern: PBRPattern = options.pattern ?? 'none'
 
@@ -660,7 +660,7 @@ export const builderHelpers = {
     positions.push(P.x, P.y, P.z)
     uvs.push(0, 0.5)
     for (let j = 0; j < rSegs; j++) {
-      indices.push(startCenterIdx, j + 1, j)
+      indices.push(startCenterIdx, j, j + 1)
     }
 
     // End cap
@@ -670,7 +670,7 @@ export const builderHelpers = {
     uvs.push(1, 0.5)
     const lastRingStart = tubularSegments * ringStride
     for (let j = 0; j < rSegs; j++) {
-      indices.push(endCenterIdx, lastRingStart + j, lastRingStart + j + 1)
+      indices.push(endCenterIdx, lastRingStart + j + 1, lastRingStart + j)
     }
 
     const geom = new THREE.BufferGeometry()

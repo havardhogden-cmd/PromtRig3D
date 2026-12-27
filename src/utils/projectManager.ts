@@ -25,10 +25,16 @@ export interface PromptRigProject {
     activeModelFile?: string | null
     glbRefs?: string[]
     fbxRefs?: string[]
+    modelParents?: Record<string, string>
+    conceptFileMap?: Record<string, string[]>
     conceptRefs?: string[]
     riggedModelUrl?: string | null
     animationClips?: string[]
   }
+}
+
+export function getConceptImageKey(dataUrl: string): string {
+  return `${dataUrl.length}:${dataUrl.slice(0, 64)}:${dataUrl.slice(-64)}`
 }
 
 // Bumped to v2 to clear legacy browser-only projects without disk folders
@@ -89,17 +95,97 @@ export function getStepBadgeLabel(step: number, lang: 'en' | 'no' = 'en'): strin
   }
 }
 
+const thumbnailCache = new Map<string, string>()
+
+function drawSourceToThumbnail(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  maxDim = 256
+): string | null {
+  if (srcW <= 0 || srcH <= 0) return null
+  const scale = Math.min(1, maxDim / Math.max(srcW, srcH))
+  const outW = Math.max(1, Math.round(srcW * scale))
+  const outH = Math.max(1, Math.round(srcH * scale))
+  const off = document.createElement('canvas')
+  off.width = outW
+  off.height = outH
+  const ctx = off.getContext('2d')
+  if (!ctx) return null
+  // Fill dark slate backdrop so transparent PNG cutouts look clean in JPEG thumbnails
+  ctx.fillStyle = '#0f172a'
+  ctx.fillRect(0, 0, outW, outH)
+  ctx.drawImage(source, 0, 0, outW, outH)
+  return off.toDataURL('image/jpeg', 0.65)
+}
+
+export async function compressThumbnailDataUrl(
+  dataUrl: string,
+  maxDim = 256
+): Promise<string | null> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return null
+  const key = getConceptImageKey(dataUrl)
+  const cached = thumbnailCache.get(key)
+  if (cached) return cached
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      try {
+        const compressed = drawSourceToThumbnail(img, img.naturalWidth, img.naturalHeight, maxDim)
+        if (compressed) {
+          thumbnailCache.set(key, compressed)
+          if (thumbnailCache.size > 32) {
+            const firstKey = thumbnailCache.keys().next().value
+            if (firstKey) thumbnailCache.delete(firstKey)
+          }
+        }
+        resolve(compressed)
+      } catch {
+        resolve(null)
+      }
+    }
+    img.onerror = () => resolve(null)
+    img.src = dataUrl
+  })
+}
+
 export function captureProjectThumbnail(referenceImage: string | null): string | null {
-  if (referenceImage) return referenceImage
+  if (referenceImage) {
+    if (referenceImage.length <= 45_000) return referenceImage
+    const key = getConceptImageKey(referenceImage)
+    const cached = thumbnailCache.get(key)
+    if (cached) return cached
+    try {
+      const imgs = document.querySelectorAll('img')
+      for (const img of imgs) {
+        if (img.src === referenceImage && img.complete && img.naturalWidth > 0) {
+          const compressed = drawSourceToThumbnail(img, img.naturalWidth, img.naturalHeight, 256)
+          if (compressed) {
+            thumbnailCache.set(key, compressed)
+            return compressed
+          }
+        }
+      }
+    } catch {
+      // Ignore DOM/canvas errors
+    }
+    return null
+  }
   try {
     const canvas = document.querySelector('canvas')
-    if (canvas) {
-      return canvas.toDataURL('image/jpeg', 0.45)
+    if (canvas && canvas.width > 0 && canvas.height > 0) {
+      return drawSourceToThumbnail(canvas, canvas.width, canvas.height, 256)
     }
   } catch {
     // Ignore canvas taint/errors
   }
   return null
+}
+
+export function updateRecentProjectThumbnail(id: string, thumbnail: string): PromptRigProject[] {
+  const next = loadRecentProjects().map((p) => (p.id === id ? { ...p, thumbnail } : p))
+  saveRecentProjectsList(next)
+  return next
 }
 
 export function loadRecentProjects(): PromptRigProject[] {
@@ -117,10 +203,10 @@ export function loadRecentProjects(): PromptRigProject[] {
   }
 }
 
-function stripHeavyNodeTextures(nodes: Record<string, SceneNodeData>): Record<string, SceneNodeData> {
+export function stripHeavyNodeTextures(nodes: Record<string, SceneNodeData>): Record<string, SceneNodeData> {
   const out: Record<string, SceneNodeData> = {}
   for (const [id, node] of Object.entries(nodes)) {
-    if (node.externalGeometryId && node.material) {
+    if ((node.externalGeometryId || node.riggedSceneId) && node.material) {
       const {
         mapDataUrl: _m,
         roughnessMapDataUrl: _r,
@@ -138,34 +224,62 @@ function stripHeavyNodeTextures(nodes: Record<string, SceneNodeData>): Record<st
 }
 
 function saveRecentProjectsList(list: PromptRigProject[]): void {
-  const sanitized = list.slice(0, MAX_RECENT_PROJECTS).map((p) => ({
-    ...p,
-    scene: {
-      ...p.scene,
-      nodes: stripHeavyNodeTextures(p.scene.nodes)
-    }
-  }))
-  try {
-    localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(sanitized))
-  } catch {
-    // If localStorage quota is tight because of large base64 images, trim heavy history images
-    try {
-      const compact = sanitized.map((p, idx) =>
-        idx === 0
-          ? p
-          : {
-              ...p,
-              concept2D: {
-                referenceImage: p.concept2D?.referenceImage ?? null,
-                historyImages: []
-              }
+  const sanitized = list.slice(0, MAX_RECENT_PROJECTS).map((p) => {
+    const hasDiskFolder = Boolean(p.projectFolder && p.projectFolder.trim().length > 0)
+    return {
+      ...p,
+      ...(hasDiskFolder
+        ? {
+            concept2D: {
+              referenceImage: null,
+              historyImages: []
             }
-      )
-      localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(compact))
+          }
+        : {}),
+      scene: {
+        ...p.scene,
+        nodes: stripHeavyNodeTextures(p.scene.nodes)
+      }
+    }
+  })
+
+  const tryWrite = (payload: PromptRigProject[]): boolean => {
+    try {
+      localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(payload))
+      return true
     } catch {
-      // Ignore storage errors
+      return false
     }
   }
+
+  if (tryWrite(sanitized)) return
+
+  // Fallback 1: strip history images on all projects
+  const noHistory = sanitized.map((p) => ({
+    ...p,
+    concept2D: {
+      referenceImage: p.concept2D?.referenceImage ?? null,
+      historyImages: []
+    }
+  }))
+  if (tryWrite(noHistory)) return
+
+  // Fallback 2: strip inline reference images and keep only lightweight thumbnails
+  const minimal = noHistory.map((p) => ({
+    ...p,
+    thumbnail: p.thumbnail && p.thumbnail.length > 60_000 ? null : p.thumbnail,
+    concept2D: { referenceImage: null, historyImages: [] },
+    chatMessages: p.chatMessages.slice(-20)
+  }))
+  if (tryWrite(minimal)) return
+
+  // Fallback 3: drop thumbnails and chat messages entirely so project refs stay intact
+  const bare = minimal.map((p) => ({
+    ...p,
+    thumbnail: null,
+    chatMessages: []
+  }))
+  tryWrite(bare)
 }
 
 export function upsertRecentProject(project: PromptRigProject): PromptRigProject[] {

@@ -21,7 +21,7 @@ import {
   User
 } from 'lucide-react'
 import { useEditorStore } from '../../store/useEditorStore'
-import { importModelFromBuffer } from '../../utils/importUtils'
+import { parseProjectFileJson } from '../../utils/projectManager'
 import { t } from '../../utils/i18n'
 import { LanguageToggle } from './LanguageToggle'
 
@@ -43,11 +43,12 @@ export const TopToolbar: React.FC = () => {
   const deleteSelected = useEditorStore((s) => s.deleteSelected)
   const performCSG = useEditorStore((s) => s.performCSG)
   const serializeProject = useEditorStore((s) => s.serializeProject)
-  const loadProject = useEditorStore((s) => s.loadProject)
-  const importExternalModel = useEditorStore((s) => s.importExternalModel)
+  const openProjectObject = useEditorStore((s) => s.openProjectObject)
+  const importGlbBufferToScene = useEditorStore((s) => s.importGlbBufferToScene)
+  const activeProjectFolder = useEditorStore((s) => s.activeProjectFolder)
   const setSettingsModalOpen = useEditorStore((s) => s.setSettingsModalOpen)
   const setExportModalOpen = useEditorStore((s) => s.setExportModalOpen)
-  const addChatMessage = useEditorStore((s) => s.addChatMessage)
+  const showToast = useEditorStore((s) => s.showToast)
   const activeProjectName = useEditorStore((s) => s.activeProjectName)
   const hasUnsavedChanges = useEditorStore((s) => s.hasUnsavedChanges)
   const saveCurrentProject = useEditorStore((s) => s.saveCurrentProject)
@@ -74,7 +75,7 @@ export const TopToolbar: React.FC = () => {
     if (window.promptrig3d) {
       const res = await window.promptrig3d.saveProject(json, safeFileName)
       if (!res.canceled && res.filePath) {
-        setStatusMsg('Saved to file!')
+        setStatusMsg(t(lang, 'Saved to file!', 'Lagret til fil!'))
         setTimeout(() => setStatusMsg(null), 2000)
       }
     } else {
@@ -85,7 +86,7 @@ export const TopToolbar: React.FC = () => {
       a.download = safeFileName
       a.click()
       URL.revokeObjectURL(url)
-      setStatusMsg('Exported!')
+      setStatusMsg(t(lang, 'Exported!', 'Eksportert!'))
       setTimeout(() => setStatusMsg(null), 2000)
     }
   }
@@ -104,15 +105,62 @@ export const TopToolbar: React.FC = () => {
     closeProjectToHub()
   }
 
+  const import3DBufferWithProjectSave = async (buffer: ArrayBuffer, rawFileName: string) => {
+    const api = window.promptrig3d
+    const safeName = rawFileName.replace(/[^a-zA-Z0-9._-]+/g, '_')
+    let sourceModelFile: string | undefined
+    let pbrDonorBuffer: ArrayBuffer | undefined
+    if (activeProjectFolder && api?.saveProjectAsset) {
+      try {
+        const saveRes = await api.saveProjectAsset(activeProjectFolder, 'models', safeName, buffer)
+        if (saveRes.success) sourceModelFile = `models/${safeName}`
+      } catch {
+        // Non-fatal
+      }
+      if (/\.fbx$/i.test(safeName) && api.listProjectAssets && api.readProjectAsset) {
+        try {
+          const assets = await api.listProjectAssets(activeProjectFolder)
+          const donorName = assets.models.find(
+            (f) => /\.glb$/i.test(f) && !/^(lod_|rigged_|anim_|direct3dv3_)/i.test(f)
+          )
+          if (donorName) {
+            const donorRes = await api.readProjectAsset(activeProjectFolder, 'models', donorName)
+            if (donorRes.success && donorRes.data) pbrDonorBuffer = donorRes.data
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+    const res = await importGlbBufferToScene(buffer, safeName, {
+      sourceModelFile,
+      pbrDonorBuffer
+    })
+    if (!res.success) {
+      throw new Error(res.error || t(lang, 'Could not import 3D model.', 'Kunne ikke importere 3D-modell.'))
+    }
+    saveCurrentProject()
+    showToast(t(lang, `Imported ${rawFileName}`, `Importerte ${rawFileName}`), 'success')
+  }
+
   const handleOpenProject = async () => {
     if (window.promptrig3d) {
       const res = await window.promptrig3d.openProject()
       if (res.canceled) return
       if (res.content) {
-        const loaded = loadProject(res.content)
-        if (!loaded.success) {
-          addChatMessage({ role: 'system', content: `Could not open project: ${loaded.error}` })
+        const parsed = parseProjectFileJson(res.content)
+        if (!parsed.project) {
+          showToast(
+            `${t(lang, 'Could not open project:', 'Kunne ikke åpne prosjekt:')} ${parsed.error}`,
+            'error'
+          )
+          return
         }
+        if (res.filePath) {
+          const dir = res.filePath.replace(/[/\\][^/\\]+$/, '')
+          if (dir) parsed.project.projectFolder = dir
+        }
+        openProjectObject(parsed.project)
       } else if (res.base64Data && res.filePath) {
         try {
           const binStr = atob(res.base64Data)
@@ -121,14 +169,14 @@ export const TopToolbar: React.FC = () => {
             bytes[i] = binStr.charCodeAt(i)
           }
           const fileName = res.filePath.split(/[\\/]/).pop() ?? 'model.glb'
-          const imported = await importModelFromBuffer(bytes.buffer as ArrayBuffer, fileName)
-          importExternalModel(imported.rootNode, imported.childNodes)
-          addChatMessage({ role: 'system', content: `Imported 3D model: ${fileName}` })
+          await import3DBufferWithProjectSave(bytes.buffer as ArrayBuffer, fileName)
         } catch (err) {
-          addChatMessage({
-            role: 'system',
-            content: `Could not import 3D model: ${err instanceof Error ? err.message : String(err)}`
-          })
+          showToast(
+            `${t(lang, 'Could not import 3D model:', 'Kunne ikke importere 3D-modell:')} ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+            'error'
+          )
         }
       }
     } else {
@@ -140,17 +188,23 @@ export const TopToolbar: React.FC = () => {
         if (!file) return
         if (file.name.toLowerCase().endsWith('.json')) {
           const text = await file.text()
-          loadProject(text)
+          const parsed = parseProjectFileJson(text)
+          if (!parsed.project) {
+            showToast(parsed.error || t(lang, 'Invalid project file.', 'Ugyldig prosjektfil.'), 'error')
+            return
+          }
+          openProjectObject(parsed.project)
         } else {
           try {
             const buf = await file.arrayBuffer()
-            const imported = await importModelFromBuffer(buf, file.name)
-            importExternalModel(imported.rootNode, imported.childNodes)
+            await import3DBufferWithProjectSave(buf, file.name)
           } catch (err) {
-            addChatMessage({
-              role: 'system',
-              content: `Could not import 3D model: ${err instanceof Error ? err.message : String(err)}`
-            })
+            showToast(
+              `${t(lang, 'Could not import 3D model:', 'Kunne ikke importere 3D-modell:')} ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+              'error'
+            )
           }
         }
       }
@@ -161,7 +215,7 @@ export const TopToolbar: React.FC = () => {
   const handleCSG = (op: 'union' | 'subtract' | 'intersect') => {
     const res = performCSG(op)
     if (!res.success && res.error) {
-      addChatMessage({ role: 'system', content: `CSG error: ${res.error}` })
+      showToast(`${t(lang, 'CSG error:', 'CSG-feil:')} ${res.error}`, 'error')
     }
   }
 
@@ -207,14 +261,14 @@ export const TopToolbar: React.FC = () => {
                 setDraftName(activeProjectName)
                 setEditingName(true)
               }}
-              title="Click to rename project"
+              title={t(lang, 'Click to rename project', 'Klikk for å gi prosjektet nytt navn')}
               className="text-xs font-semibold text-slate-200 hover:text-sky-300 truncate transition"
             >
               {activeProjectName}
             </button>
           )}
           {hasUnsavedChanges && (
-            <span title="Unsaved changes" className="text-amber-400 font-bold text-sm leading-none">
+            <span title={t(lang, 'Unsaved changes', 'Ulagrede endringer')} className="text-amber-400 font-bold text-sm leading-none">
               •
             </span>
           )}
@@ -249,7 +303,7 @@ export const TopToolbar: React.FC = () => {
 
         <button
           onClick={() => setExportModalOpen(true, 'glb')}
-          title={t(lang, 'Export game-ready .GLB', 'Eksporter spillklar .GLB')}
+          title={t(lang, 'Export game-ready .GLB with full PBR (Recommended for Blender / Unity / Godot / Unreal)', 'Eksporter spillklar .GLB med full PBR (Anbefalt for Blender / Unity / Godot / Unreal)')}
           className="flex items-center gap-1 px-2 py-1 ml-0.5 rounded text-[11px] font-medium bg-sky-600 hover:bg-sky-500 text-white shadow-sm transition shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
@@ -258,7 +312,7 @@ export const TopToolbar: React.FC = () => {
 
         <button
           onClick={() => setExportModalOpen(true, 'fbx')}
-          title={t(lang, 'Export ASCII .FBX 7.4 (Blender / Unity)', 'Eksporter ASCII .FBX 7.4 (Blender / Unity)')}
+          title={t(lang, 'Export legacy ASCII .FBX 7.4 (geometry only, no textures)', 'Eksporter eldre ASCII .FBX 7.4 (kun geometri, uten teksturer)')}
           className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
@@ -267,7 +321,7 @@ export const TopToolbar: React.FC = () => {
 
         <button
           onClick={() => setExportModalOpen(true, 'obj')}
-          title="Export .OBJ (Quads for Blender)"
+          title={t(lang, 'Export .OBJ (geometry + UVs, no textures)', 'Eksporter .OBJ (geometri + UV, uten teksturer)')}
           className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-emerald-700 hover:bg-emerald-600 text-white shadow-sm transition shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
@@ -356,7 +410,11 @@ export const TopToolbar: React.FC = () => {
         {/* CSG Boolean */}
         <div
           className="flex items-center bg-slate-950/70 p-0.5 rounded border border-slate-800"
-          title={canCSG ? 'CSG Boolean tools' : 'Select 2 parts (Ctrl+Click) for CSG'}
+          title={
+            canCSG
+              ? t(lang, 'CSG Boolean tools', 'CSG Boolean-verktøy')
+              : t(lang, 'Select 2 parts (Ctrl+Click) for CSG', 'Velg 2 deler (Ctrl+klikk) for CSG')
+          }
         >
           <button
             onClick={() => handleCSG('union')}

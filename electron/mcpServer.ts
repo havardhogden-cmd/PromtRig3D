@@ -39,30 +39,98 @@ function validateGlbOutputPath(outputPath: string): { valid: boolean; normalized
     return { valid: false, error: 'outputPath must be a non-empty string' }
   }
   const trimmed = outputPath.trim()
+  if (trimmed.includes('\0')) {
+    return { valid: false, error: 'Invalid null byte in outputPath' }
+  }
   const ext = path.extname(trimmed).toLowerCase()
-  if (ext !== '.glb' && ext !== '.gltf') {
-    return { valid: false, error: `Invalid file extension "${ext}". outputPath must end with .glb or .gltf` }
+  if (ext !== '.glb') {
+    return { valid: false, error: `Invalid file extension "${ext}". outputPath must end with .glb` }
   }
   return { valid: true, normalized: path.resolve(trimmed) }
 }
 
+const MAX_BODY_BYTES = 10 * 1024 * 1024
+
+class HttpBodyError extends Error {
+  statusCode: number
+  constructor(statusCode: number, message: string) {
+    super(message)
+    this.statusCode = statusCode
+  }
+}
+
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
+  let total = 0
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buf.length
+    if (total > MAX_BODY_BYTES) {
+      throw new HttpBodyError(413, 'Request body too large (max 10 MB).')
+    }
+    chunks.push(buf)
   }
   const raw = Buffer.concat(chunks).toString('utf-8').trim()
   if (!raw) return {}
-  return JSON.parse(raw) as Record<string, unknown>
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new HttpBodyError(400, 'JSON request body must be an object.')
+    }
+    return parsed as Record<string, unknown>
+  } catch (err) {
+    if (err instanceof HttpBodyError) throw err
+    throw new HttpBodyError(400, 'Invalid JSON in request body.')
+  }
 }
 
-function sendJson(res: http.ServerResponse, statusCode: number, data: unknown) {
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
-  })
+const EXECUTE_BODY_SCHEMA = z.object({
+  action: z.enum(['create', 'modify_selected', 'add_parts']).default('create'),
+  builderCode: z.string().min(1),
+  parameters: z.record(z.string(), z.unknown()).optional(),
+  name: z.string().optional()
+})
+
+const TRANSFORM_BODY_SCHEMA = z.object({
+  target: z.string().min(1),
+  position: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  rotation: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  scale: z.tuple([z.number(), z.number(), z.number()]).optional()
+})
+
+const LOCALHOST_ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i
+const LOCALHOST_HOST_RE = /^(127\.0\.0\.1|localhost)(:\d+)?$/i
+
+function getAllowedLocalOrigin(req: http.IncomingMessage): string | undefined {
+  const origin = req.headers.origin
+  if (typeof origin === 'string' && LOCALHOST_ORIGIN_RE.test(origin)) {
+    return origin
+  }
+  return undefined
+}
+
+function isAllowedLocalRequest(req: http.IncomingMessage): boolean {
+  const host = req.headers.host
+  if (typeof host === 'string' && !LOCALHOST_HOST_RE.test(host.trim())) {
+    return false
+  }
+  const origin = req.headers.origin
+  if (typeof origin === 'string' && !LOCALHOST_ORIGIN_RE.test(origin.trim())) {
+    return false
+  }
+  return true
+}
+
+function sendJson(res: http.ServerResponse, statusCode: number, data: unknown, allowOrigin?: string) {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8'
+  }
+  if (allowOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowOrigin
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
+    headers['Access-Control-Allow-Headers'] = 'Content-Type'
+  }
+  res.writeHead(statusCode, headers)
   res.end(JSON.stringify(data))
 }
 
@@ -204,13 +272,21 @@ export class PromptRig3DMcpServer {
     this.status = { running: false, port, host: '127.0.0.1' }
 
     const httpServer = http.createServer(async (req, res) => {
+      const allowOrigin = getAllowedLocalOrigin(req)
       try {
+        if (!isAllowedLocalRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden origin or host' })
+          return
+        }
+
         if (req.method === 'OPTIONS') {
-          res.writeHead(204, {
-            'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type'
-          })
+          const headers: Record<string, string> = {}
+          if (allowOrigin) {
+            headers['Access-Control-Allow-Origin'] = allowOrigin
+            headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
+            headers['Access-Control-Allow-Headers'] = 'Content-Type'
+          }
+          res.writeHead(204, headers)
           res.end()
           return
         }
@@ -218,7 +294,7 @@ export class PromptRig3DMcpServer {
         const reqUrl = new URL(req.url ?? '/', `http://127.0.0.1:${port}`)
 
         if (req.method === 'GET' && reqUrl.pathname === '/api/health') {
-          sendJson(res, 200, { status: 'ok', service: 'PromptRig3D', port })
+          sendJson(res, 200, { status: 'ok', service: 'PromptRig3D', port }, allowOrigin)
           return
         }
 
@@ -237,7 +313,7 @@ export class PromptRig3DMcpServer {
           const sessionId = reqUrl.searchParams.get('sessionId') ?? ''
           const transport = this.transports.get(sessionId)
           if (!transport) {
-            sendJson(res, 404, { error: 'Unknown MCP sessionId' })
+            sendJson(res, 404, { error: 'Unknown MCP sessionId' }, allowOrigin)
             return
           }
           await transport.handlePostMessage(req, res)
@@ -246,31 +322,31 @@ export class PromptRig3DMcpServer {
 
         if (req.method === 'GET' && reqUrl.pathname === '/api/scene') {
           const state = await this.bridge.getSceneState()
-          sendJson(res, 200, state)
+          sendJson(res, 200, state, allowOrigin)
           return
         }
 
         if (req.method === 'POST' && reqUrl.pathname === '/api/execute') {
           const body = await readJsonBody(req)
-          const result = await this.bridge.executeBuilder({
-            action: (body.action as 'create' | 'modify_selected' | 'add_parts') ?? 'create',
-            builderCode: String(body.builderCode ?? ''),
-            parameters: body.parameters as Record<string, unknown> | undefined,
-            name: typeof body.name === 'string' ? body.name : undefined
-          })
-          sendJson(res, result.success ? 200 : 400, result)
+          const parsed = EXECUTE_BODY_SCHEMA.safeParse(body)
+          if (!parsed.success) {
+            sendJson(res, 400, { success: false, error: parsed.error.message }, allowOrigin)
+            return
+          }
+          const result = await this.bridge.executeBuilder(parsed.data)
+          sendJson(res, result.success ? 200 : 400, result, allowOrigin)
           return
         }
 
         if (req.method === 'POST' && reqUrl.pathname === '/api/transform') {
           const body = await readJsonBody(req)
-          const result = await this.bridge.transformObject({
-            target: String(body.target ?? ''),
-            position: body.position as [number, number, number] | undefined,
-            rotation: body.rotation as [number, number, number] | undefined,
-            scale: body.scale as [number, number, number] | undefined
-          })
-          sendJson(res, result.success ? 200 : 400, result)
+          const parsed = TRANSFORM_BODY_SCHEMA.safeParse(body)
+          if (!parsed.success) {
+            sendJson(res, 400, { success: false, error: parsed.error.message }, allowOrigin)
+            return
+          }
+          const result = await this.bridge.transformObject(parsed.data)
+          sendJson(res, result.success ? 200 : 400, result, allowOrigin)
           return
         }
 
@@ -279,7 +355,7 @@ export class PromptRig3DMcpServer {
           const outputPath = String(body.outputPath ?? '')
           const validation = validateGlbOutputPath(outputPath)
           if (!validation.valid || !validation.normalized) {
-            sendJson(res, 400, { success: false, error: validation.error })
+            sendJson(res, 400, { success: false, error: validation.error }, allowOrigin)
             return
           }
           const exported = await this.bridge.exportModel({
@@ -288,20 +364,21 @@ export class PromptRig3DMcpServer {
             selectedOnly: body.selectedOnly === true
           })
           if (!exported.success || !exported.base64Data) {
-            sendJson(res, 500, { success: false, error: exported.error ?? 'Export failed' })
+            sendJson(res, 500, { success: false, error: exported.error ?? 'Export failed' }, allowOrigin)
             return
           }
           await fs.mkdir(path.dirname(validation.normalized), { recursive: true })
           await fs.writeFile(validation.normalized, Buffer.from(exported.base64Data, 'base64'))
-          sendJson(res, 200, { success: true, filePath: validation.normalized })
+          sendJson(res, 200, { success: true, filePath: validation.normalized }, allowOrigin)
           return
         }
 
-        sendJson(res, 404, { error: 'Not found' })
+        sendJson(res, 404, { error: 'Not found' }, allowOrigin)
       } catch (err) {
+        const statusCode = err instanceof HttpBodyError ? err.statusCode : 500
         const message = err instanceof Error ? err.message : String(err)
         if (!res.headersSent) {
-          sendJson(res, 500, { error: message })
+          sendJson(res, statusCode, { error: message }, allowOrigin)
         }
       }
     })
@@ -332,6 +409,9 @@ export class PromptRig3DMcpServer {
     if (this.server) {
       const srv = this.server
       this.server = null
+      if (typeof srv.closeAllConnections === 'function') {
+        srv.closeAllConnections()
+      }
       await new Promise<void>((resolve) => {
         srv.close(() => resolve())
       })
