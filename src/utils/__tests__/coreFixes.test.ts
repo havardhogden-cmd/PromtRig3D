@@ -10,6 +10,7 @@ import {
 } from '../sceneRegistry'
 import { useEditorStore } from '../../store/useEditorStore'
 import { getConceptImageKey } from '../projectManager'
+import { getExternalGeometry, registerExternalGeometry } from '../glbImporter'
 import type { SceneNodeData } from '../../types/scene'
 
 describe('core audit fixes', () => {
@@ -293,6 +294,46 @@ describe('core audit fixes', () => {
       expect(useEditorStore.getState().concept2DHistory).toEqual([])
     } finally {
       useEditorStore.setState(prevState)
+    }
+  })
+
+  it('importExternalModel does not evict freshly registered external geometries during history push', () => {
+    const prevState = useEditorStore.getState()
+    const extId = 'extgeom_regression_keep_alive'
+    const geom = new THREE.BoxGeometry(1, 2, 1)
+    registerExternalGeometry(extId, geom)
+
+    try {
+      const rootNode: SceneNodeData = {
+        id: 'glb_reg_root',
+        name: 'pixal3d_test.glb',
+        kind: 'group',
+        parentId: null,
+        visible: true,
+        locked: false,
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1]
+      }
+      const childNode: SceneNodeData = {
+        id: 'glb_reg_mesh',
+        name: 'mesh_0',
+        kind: 'mesh',
+        parentId: rootNode.id,
+        visible: true,
+        locked: false,
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        externalGeometryId: extId
+      }
+
+      useEditorStore.getState().importExternalModel(rootNode, [childNode])
+      expect(getExternalGeometry(extId)).toBe(geom)
+      expect(useEditorStore.getState().nodes[childNode.id]?.externalGeometryId).toBe(extId)
+    } finally {
+      useEditorStore.setState(prevState)
+      geom.dispose()
     }
   })
 })

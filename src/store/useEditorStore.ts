@@ -955,7 +955,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   importExternalModel: (rootNode, childNodes) => {
     const state = get()
-    state.pushHistory()
+    const prevSnapshot = cloneSnapshot(state)
     const nextNodes = { ...state.nodes, [rootNode.id]: rootNode }
     for (const child of childNodes) {
       nextNodes[child.id] = child
@@ -964,8 +964,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       nodes: nextNodes,
       rootIds: [...state.rootIds, rootNode.id],
       selectedIds: [rootNode.id],
+      past: [...state.past.slice(-49), prevSnapshot],
+      future: [],
       hasUnsavedChanges: true
     })
+    const current = get()
+    pruneExternalGeometries(collectActiveExternalGeomIds(current))
+    pruneRiggedScenes(collectActiveRiggedSceneIds(current))
   },
 
   setPhase2Asset: (patch) =>
@@ -1069,9 +1074,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         importedGlbUrl: state.importedGlbUrl,
         phase2Assets: state.phase2Assets
       }
-      if (opts?.recordHistory !== false) {
-        state.pushHistory()
-      }
+      const shouldRecordHistory = opts?.recordHistory !== false
+      const nextPast = shouldRecordHistory
+        ? [...state.past.slice(-49), cloneSnapshot(state)]
+        : state.past
+      const nextFuture = shouldRecordHistory ? [] : state.future
       const baseNodes = opts?.replaceScene ? {} : { ...state.nodes }
       const nextNodes = { ...baseNodes, [rootNode.id]: rootNode }
       for (const child of childNodes) {
@@ -1116,6 +1123,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         nodes: nextNodes,
         rootIds: nextRootIds,
         selectedIds: [rootNode.id],
+        past: nextPast,
+        future: nextFuture,
         importedGlbUrl: blobUrl,
         importedGlbName: name,
         phase2Assets: nextPhase2,
@@ -1123,12 +1132,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         isAnimationPlaying: true,
         animationProgress: 0,
         animationSeekTime: null,
-        hasUnsavedChanges: opts?.recordHistory === false ? state.hasUnsavedChanges : true
+        hasUnsavedChanges: shouldRecordHistory ? true : state.hasUnsavedChanges
       })
-      if (opts?.replaceScene) {
-        pruneExternalGeometries(collectActiveExternalGeomIds(get()))
-        pruneRiggedScenes(collectActiveRiggedSceneIds(get()))
-      }
+      // Prune only AFTER the new nodes are committed to state so freshly parsed geometries survive!
+      pruneExternalGeometries(collectActiveExternalGeomIds(get()))
+      pruneRiggedScenes(collectActiveRiggedSceneIds(get()))
       return { success: true }
     } catch (err) {
       return {
