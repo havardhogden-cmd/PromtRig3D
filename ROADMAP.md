@@ -191,12 +191,18 @@ Full 4-spors kodegjennomgang er ferdig. Følgende endringer er lagt inn i arbeid
 - [x] **Balanced `RemeshMesh` smoothing & normal/AO bake (`f7c5d45`, `4c04a85`):** Switched `BakeNormalMapFromMesh` and `BakeAmbientOcclusion` on Pixal3D to bake from the smoothed solid remesh instead of raw voxel soup, and balanced `smooth_iters` to `5` (full PBR) / `3` (fast) with `fix_poles: false` to preserve eyes/face/hair detail.
 - [x] **Removed optional `TRELLIS.2` from Settings & Step 2 UI (`e795312`):** Kept `Pixal3D INT8` + shared VAEs + optional `Direct3D-V3 1.1` refiner.
 - [x] **Auto-generate matching Front + Back view in Step 1 (`fe584dc`):** New 2D concepts now generate a full-res `1024×1024` front view followed automatically by a matching `1024×1024` back view (both BiRefNet cut out, saved in `concepts/`, Front stays active for Pixal3D, toggleable in *Advanced*).
-- [x] **Tests:** All `7/7` test files (`35/35` tests), `npm run typecheck`, and `npm run build` pass.
+- [x] **Tests:** All `7/7` test files (`36/36` tests), `npm run typecheck`, and `npm run build` pass.
 
-### To Fix Tomorrow
-- [ ] **Residual "orange peel" / bumpy surface polish:** Fine-tune smoothing / surface cleanup further (especially on organic skin/torso and back side) without blurring eyes, mouth, and hair tips.
-- [ ] **Back-side hallucination / multi-view workflow:** Connect the newly saved back view to either ComfyUI's built-in `BakeTextureFromViews` (with matching `RenderMesh` camera rig) or evaluate true multi-view geometry (`pixal3d_multiview_int8_convrot.safetensors`).
-- [ ] **Rigged foot grounding & heel angle:** Investigate why rigged characters can stand tilted on the heel / toes angled up above `Y = 0`.
+### Completed (2026-12-28 – Afternoon Polish Pass)
+- [x] **Spinning 3D glass cube on Startup Splash (`2611074`, `76c758c`, `0296330`):** Replaced the flat conic ring with a translucent CSS 3D glass cube rotating steadily upright (`rotateX(-18deg)`) with the PromptRig3D logo centered inside at `Z=0`.
+- [x] **Removed floating side triangle shards (`15d6f4b`):** Raised `RemeshMesh` `drop_small_components` from `0.01` → `0.05`, eliminating detached ~1.6% corner shards on both sides of generated models.
+- [x] **Fixed pixelated/faceted shading on rigged FBX models (`2ec46ec`, `4f0be78`):** Removed forced fake-index `computeTangents()` on non-indexed rigged meshes and added `smoothSplitVertexNormals(geom)` to compute smooth area-weighted normals across welded 3D positions (without altering vertex order, UVs, bones, or skin weights). Verified on Hero-quality medieval knight + Mia rig (`36/36` tests passing).
+
+### Still Open / Next Steps
+- [ ] **Windows Installer + Auto-Update (`electron-updater` + GitHub Releases):** Package NSIS `.exe` installer via `npm run dist:win` and wire `electron-updater` so updates pushed to GitHub Releases auto-update both PCs.
+- [ ] **Eye-socket shadow polish in Step 1/2:** Lighter straight-on front lighting prompts / optional check to prevent dark eye cavities on realistic characters.
+- [ ] **Residual surface / back-side polish:** Connect saved Step 1 back view to `BakeTextureFromViews` (with matching `RenderMesh` camera rig) or evaluate true multi-view geometry (`pixal3d_multiview_int8_convrot.safetensors`).
+- [ ] **Rigged foot grounding & heel angle:** Investigate why rigged characters can stand slightly tilted on the heel / toes angled up above `Y = 0`.
 - [ ] **Remove leftover `"TRELLIS.2"` copy** in Step 2's `StepGuideCard` (still says *"med Pixal3D eller TRELLIS.2"*).
 - [ ] **Default character scale option:** Consider optional auto-scale to `180 cm` (`1.8 m`) on character import (currently keeps Pixal3D's raw ~`0.87 m` unless `< 0.25 m` or `> 8 m`).
 - [ ] **Review Direct3D-V3 1.1 vs Pixal3D-only workflow** and decide whether to simplify Box 1 / Box 2 copy or add a `--disable-dynamic-vram` toggle in Settings.
