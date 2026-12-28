@@ -97,9 +97,8 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
       <div className="relative flex flex-col items-center gap-6 w-full max-w-md px-8 py-9 rounded-3xl bg-slate-900/55 border border-slate-700/50 backdrop-blur-xl shadow-[0_25px_80px_rgba(0,0,0,0.65)]">
         <style>{`
           @keyframes prig-cube-spin {
-            0% { transform: rotateX(-24deg) rotateY(0deg); }
-            50% { transform: rotateX(24deg) rotateY(180deg); }
-            100% { transform: rotateX(-24deg) rotateY(360deg); }
+            0% { transform: rotateX(-18deg) rotateY(0deg); }
+            100% { transform: rotateX(-18deg) rotateY(360deg); }
           }
         `}</style>
 
