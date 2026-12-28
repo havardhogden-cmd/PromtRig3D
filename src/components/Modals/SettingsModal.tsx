@@ -679,6 +679,31 @@ export const SettingsModal: React.FC = () => {
                     : t(lang, 'Uninstall All', 'Avinstaller alt')}
                 </button>
               )}
+              {api?.uninstallApp && (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={async () => {
+                    const ok = window.confirm(
+                      t(
+                        lang,
+                        'Close PromptRig3D and run the Windows uninstaller?\n\nTip: click "Uninstall All" first if you also want to delete downloaded AI model packs.',
+                        'Lukke PromptRig3D og starte Windows-avinstallasjonen?\n\nTips: klikk «Avinstaller alt» først hvis du også vil slette nedlastede AI-modellpakker.'
+                      )
+                    )
+                    if (!ok) return
+                    const res = await api.uninstallApp!()
+                    if (!res.success && res.error) {
+                      setFeedback(res.error)
+                    }
+                  }}
+                  className="px-2 py-1 rounded bg-slate-800 hover:bg-rose-950 text-slate-300 hover:text-rose-200 border border-slate-700 hover:border-rose-800/70 text-[10px] font-medium flex items-center gap-1 disabled:opacity-40"
+                  title={t(lang, 'Uninstall PromptRig3D from Windows', 'Avinstaller PromptRig3D fra Windows')}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  {t(lang, 'Uninstall App', 'Avinstaller app')}
+                </button>
+              )}
             </div>
 
             {/* Live Selected Total + Batch Install Bar */}

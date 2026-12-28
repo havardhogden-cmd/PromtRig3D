@@ -104,6 +104,7 @@ const bridgeApi = {
   cancelLocal3DInstall: (packId: string) => ipcRenderer.invoke('local3d:cancelInstall', packId),
   uninstallLocal3DPack: (packId: string) => ipcRenderer.invoke('local3d:uninstallPack', packId),
   uninstallAllLocal3D: () => ipcRenderer.invoke('local3d:uninstallAll'),
+  uninstallApp: () => ipcRenderer.invoke('app:uninstallSelf'),
   onLocal3DProgress: (callback: (progress: unknown) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, progress: unknown) => callback(progress)
     ipcRenderer.on('local3d:progress', handler)

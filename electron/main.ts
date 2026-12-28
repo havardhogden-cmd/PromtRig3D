@@ -5,7 +5,7 @@ import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { PromptRig3DMcpServer, RendererBridge } from './mcpServer'
 import { buildGpuVramReport, RawGpuProcessSample } from '../src/utils/vramGuard'
@@ -765,6 +765,33 @@ app.whenReady().then(async () => {
     uninstallLocal3DPack(packId)
   )
   ipcMain.handle('local3d:uninstallAll', () => uninstallAllLocal3D())
+  ipcMain.handle('app:uninstallSelf', async () => {
+    if (!app.isPackaged) {
+      return {
+        success: false,
+        error: 'Uninstall is only available in the installed Windows app (Setup .exe).'
+      }
+    }
+    const exeDir = path.dirname(process.execPath)
+    const uninstallerPath = path.join(exeDir, 'Uninstall PromptRig3D.exe')
+    const exists = await fs.access(uninstallerPath).then(() => true).catch(() => false)
+    if (!exists) {
+      return {
+        success: false,
+        error: 'No installer uninstaller found here (portable version). You can simply delete the .exe file and local-3d-engine folder.'
+      }
+    }
+    const child = spawn(uninstallerPath, [], {
+      detached: true,
+      stdio: 'ignore',
+      cwd: exeDir
+    })
+    child.unref()
+    setTimeout(() => {
+      app.quit()
+    }, 250)
+    return { success: true }
+  })
 
   await createWindow()
 
