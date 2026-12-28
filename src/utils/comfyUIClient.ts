@@ -1030,8 +1030,8 @@ export function buildImageTo3DWorkflow(
           'sign_mode.qef': false,
           band: 1.0,
           project_back: 0.0,
-          fix_poles: false,
-          smooth_iters: 2,
+          fix_poles: true,
+          smooth_iters: 6,
           drop_small_components: 0.01,
           precluster_max_verts: 20_000_000
         }
@@ -1185,8 +1185,8 @@ export function buildImageTo3DWorkflow(
         'sign_mode.qef': false,
         band: 1.0,
         project_back: 0.0,
-        fix_poles: false,
-        smooth_iters: 4,
+        fix_poles: true,
+        smooth_iters: 10,
         drop_small_components: 0.01,
         precluster_max_verts: 20_000_000
       }
@@ -1289,11 +1289,15 @@ export function buildImageTo3DWorkflow(
     }
 
     if (bakeNormalAndAo) {
+      // Bake normal & AO from the Taubin-smoothed solid remesh on Pixal3D/TRELLIS.2 so raw
+      // voxel bumpiness ("orange peel") is not baked back into the PBR maps; only bake from
+      // raw highPolyMeshRef when Direct3D-V3 refinement explicitly replaced it with a clean mesh.
+      const normalBakeSourceRef = useDirect3DV3Refine ? highPolyMeshRef : meshForDecimate
       workflow['19n'] = {
         class_type: 'BakeNormalMapFromMesh',
         inputs: {
           low_poly: ['18', 0],
-          high_poly: highPolyMeshRef,
+          high_poly: normalBakeSourceRef,
           resolution: textureResolution,
           cage_distance: 0.05,
           ignore_backfaces: true
@@ -1303,7 +1307,7 @@ export function buildImageTo3DWorkflow(
         class_type: 'BakeAmbientOcclusion',
         inputs: {
           low_poly: ['18', 0],
-          high_poly: highPolyMeshRef,
+          high_poly: normalBakeSourceRef,
           resolution: 1024,
           samples: 64,
           max_distance: 0.5,
