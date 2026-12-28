@@ -1,6 +1,6 @@
 {
   "name": "promptrig3d",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "PromptRig3D - AI-driven 3D modeling editor for game developers",
   "main": "dist-electron/main.cjs",
   "author": "PromptRig3D",
@@ -50,7 +50,8 @@
     "publish": {
       "provider": "github",
       "owner": "havardhogden-cmd",
-      "repo": "PromtRig3D"
+      "repo": "PromtRig3D",
+      "releaseType": "release"
     }
   },
   "dependencies": {

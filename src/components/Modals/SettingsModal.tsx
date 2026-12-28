@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Cpu,
   Download,
   FolderOpen,
@@ -79,6 +81,7 @@ export const SettingsModal: React.FC = () => {
   )
   const [logs, setLogs] = useState<string[]>(() => preloadedCache?.logs ?? [])
   const [showLogs, setShowLogs] = useState(false)
+  const [logsCopied, setLogsCopied] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [isLoadingInitial, setIsLoadingInitial] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
@@ -825,18 +828,53 @@ export const SettingsModal: React.FC = () => {
 
           {/* Collapsible Logs */}
           <section className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2">
-            <button
-              type="button"
-              onClick={() => setShowLogs((v) => !v)}
-              className="text-[11px] font-medium text-slate-300 hover:text-slate-100"
-            >
-              {showLogs
-                ? t(lang, 'Hide Advanced ComfyUI Logs', 'Skjul avanserte ComfyUI-logger')
-                : t(lang, 'Show Advanced ComfyUI Logs', 'Vis avanserte ComfyUI-logger')}
-            </button>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowLogs((v) => !v)}
+                className="text-[11px] font-medium text-slate-300 hover:text-slate-100"
+              >
+                {showLogs
+                  ? t(lang, 'Hide Advanced ComfyUI Logs', 'Skjul avanserte ComfyUI-logger')
+                  : t(lang, 'Show Advanced ComfyUI Logs', 'Vis avanserte ComfyUI-logger')}
+              </button>
+              {showLogs && logs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = logs
+                      .slice(-200)
+                      .join('\n')
+                      .replace(/\x1b\[[0-9;]*m/g, '')
+                    void navigator.clipboard.writeText(clean).then(() => {
+                      setLogsCopied(true)
+                      setTimeout(() => setLogsCopied(false), 2000)
+                    })
+                  }}
+                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-medium text-slate-200 flex items-center gap-1 transition"
+                >
+                  {logsCopied ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      <span>{t(lang, 'Copied!', 'Kopiert!')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>{t(lang, 'Copy Logs', 'Kopier logg')}</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
             {showLogs && (
-              <pre className="max-h-40 overflow-auto rounded bg-black/60 border border-slate-800 p-2 text-[9px] text-slate-300 font-mono whitespace-pre-wrap">
-                {logs.length > 0 ? logs.slice(-80).join('\n') : t(lang, 'No logs yet.', 'Ingen logger ennå.')}
+              <pre className="max-h-56 overflow-auto rounded bg-black/60 border border-slate-800 p-2 text-[10px] text-slate-300 font-mono whitespace-pre-wrap select-text cursor-text">
+                {logs.length > 0
+                  ? logs
+                      .slice(-200)
+                      .join('\n')
+                      .replace(/\x1b\[[0-9;]*m/g, '')
+                  : t(lang, 'No logs yet.', 'Ingen logger ennå.')}
               </pre>
             )}
           </section>
