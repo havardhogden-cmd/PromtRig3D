@@ -4,22 +4,22 @@
 
 ## Architecture & Hardware Target
 - **Target Hardware:** Optimized for **NVIDIA RTX 4070 / 4070 Ti (12 GB VRAM)** using INT8/FP8 models in local **ComfyUI** (zero cloud APIs).
-- **Lifecycle & VRAM:** ComfyUI auto-starts silently in the background when the app opens (if installed) and stops cleanly on exit. Only one GPU job runs at a time, with `POST /free` VRAM clearing and live VRAM monitoring in the bottom status bar.
-- **Self-Contained Project Folders:** Every project lives in a chosen folder on disk (`project.prig.json`, `concepts/`, `models/`, `exports/`). Reopening a project auto-reloads the saved `.glb` from `models/`.
-- **Portable Engine & Pack Manager:** Fresh writable installs store `local-3d-engine/` next to the app. Settings lists only real, installable packs grouped into `REQUIRED` / `RECOMMENDED & OPTIONAL`, with live GB totals, shared-VAE uninstall protection between **Pixal3D** and **TRELLIS.2**, and one-click **Uninstall All**.
+- **Lifecycle & VRAM:** ComfyUI auto-starts behind an animated **Startup Splash Screen** (preloading Settings, model packs, and storage info while the GPU engine initializes) and stops cleanly on exit. Only one GPU job runs at a time, with `POST /free` VRAM clearing and live VRAM monitoring in the bottom status bar.
+- **Self-Contained Project Folders:** Every project lives in a chosen folder on disk (`project.prig.json`, `concepts/`, `models/`, `exports/`). Reopening a project auto-reloads both `concepts/` images and the saved `.glb` from `models/`.
+- **Portable Engine & Pack Manager:** Fresh writable installs store `local-3d-engine/` next to the app. Settings lists only real, installable packs grouped into `REQUIRED` / `RECOMMENDED & OPTIONAL`, with live GB totals and one-click **Uninstall All**.
 
 ## 5-Step Guided Local Studio Pipeline
 Every step includes a live **EN / NO** **StepGuideCard**, live completion checkmarks in `PipelineBar`, and a beginner 1-click **"What are you making?"** selector (`Character`, `Hero/Boss`, `Prop/Item`, `Creature`):
 
 1. **2D Concept (Full-Viewport 2D Canvas + Edit Chat)**
-   - Optional local **Z-Image-Turbo** text-to-image + img2img Edit Chat (English prompts).
+   - Optional local **Z-Image-Turbo** text-to-image + img2img Edit Chat (English prompts), with automatic **Front + matching Back view** generation saved to `concepts/` (toggleable in *Advanced*).
    - **Style selector** (`realistic` default, `dark`, `stylized`, `raw`) and **Pose selector** (**`a-pose` default** for clean separated shoulders/armpits, `t-pose`, `free`).
    - **BiRefNet AI Background Removal** (`~0.44 GB`, native ComfyUI nodes).
    - Drag & drop, `Ctrl+V`, *BiRefNet Cutout*, *Import*, *Clear*, and version history strip.
-2. **3D Mesh & Refiners (Official Comfy-Org Pixal3D / TRELLIS.2 + Direct3D-V3 1.1)**
-   - **Pixal3D INT8** (default primary model, pixel-aligned faces/clothing) or optional **TRELLIS.2 INT8**.
-   - Official Comfy-Org pipeline: `CFGOverride` + `RescaleCFG` + `ModelSamplingSD3` → Structure / Shape / Upsample → **Watertight Solid `RemeshMesh` (`512` / `768`)** → `DecimateMesh(midpoint)` → `MeshSmoothNormals(180°)`.
-   - **Full 2048px / 4096px PBR UV Bake:** `UnwrapMesh` → `BakeTextureFromVoxel` (Albedo + ORM Metallic/Roughness) + `BakeNormalMapFromMesh` + `BakeAmbientOcclusion` → `ApplyTextureToMesh` → `SaveGLB`.
+2. **3D Mesh & Refiners (Official Comfy-Org Pixal3D INT8 + optional Direct3D-V3 1.1)**
+   - **Pixal3D INT8** (primary model, pixel-aligned faces/clothing, full 2K/4K PBR textures).
+   - Official Comfy-Org pipeline: `CFGOverride` + `RescaleCFG` + `ModelSamplingSD3` → Structure / Shape / Upsample → **Watertight Solid `RemeshMesh` (`512` / `768`, Taubin `smooth_iters: 5`)** → `DecimateMesh(midpoint)` → `MeshSmoothNormals(180°)`.
+   - **Full 2048px / 4096px PBR UV Bake:** `UnwrapMesh` → `BakeTextureFromVoxel` (Albedo + ORM Metallic/Roughness) + `BakeNormalMapFromMesh` + `BakeAmbientOcclusion` (baked from smoothed solid remesh) → `ApplyTextureToMesh` → `SaveGLB`.
    - Optional **Direct3D-V3 1.1 INT8** refiner (`512³` / `1024³`, zero custom nodes).
    - All imported and generated `.glb` meshes are automatically centered (`X/Z = 0`) and grounded at **`Y = 0`** (`box.min.y = 0`).
    - Seed control (Random / Fixed / Lock last seed) in *Advanced*, live step progress log, and a **Saved Versions (`models/*.glb`)** switcher.

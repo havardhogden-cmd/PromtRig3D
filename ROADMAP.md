@@ -179,6 +179,30 @@ Full 4-spors kodegjennomgang er ferdig. Følgende endringer er lagt inn i arbeid
 
 ---
 
+## Session Summary & Handoff (2026-12-28)
+
+### Completed Today
+- [x] **Rehydrate `concepts/` on project reopen (`282bbb7`):** Fixed bug where Project Hub showed the thumbnail from `localStorage` while opening the project cleared `referenceImage` to `null`. Now loads real concept images in parallel directly from the chosen project folder's `concepts/` directory (preferring `_cutout` over `_raw`).
+- [x] **Compressed thumbnails, slim `project.prig.json`, & Vite chunk splitting (`282bbb7`):** Scaled 2D thumbnails to max `256px` JPEG for `localStorage`, stopped duplicating base64 concept images inside disk-backed `project.prig.json`, and split the bundle with `manualChunks` (`index` chunk dropped from `1.77 MB` → `356 kB`).
+- [x] **Fixed invisible / `0 tris` GLB import bug (`daadb43`):** `importGlbBufferToScene` and `importExternalModel` previously called `pushHistory()` *before* committing newly parsed nodes to `state.nodes`, immediately evicting fresh geometries from `externalGeometryCache`. Now records history atomically with `nodes` and prunes *afterward* (with regression test).
+- [x] **Fixed rigged `.GLB` export crash (`6e940e2`):** Detached `SkeletonHelper` and viewport helpers *before* `SkeletonUtils.clone()` in `exportUtils.ts` and reattached in `finally`, eliminating `Cannot read properties of undefined (reading 'isBone')` (verified in Blender 5.1.1 with 22 Mixamo bones + 3 embedded PBR PNG maps).
+- [x] **Animated PromptRig3D startup splash screen & Settings preload (`da3daf4`, `a41a851`):** Added `StartupSplash.tsx` with `public/logo.png`, rotating ring, 3D grid backdrop, stage pills, and Skip button. Preloads `SettingsModal` packs/status/storage/logs during the splash screen so Settings opens instantaneously.
+- [x] **ComfyUI startup optimization (`2a8eac2`):** Disabled `COMFY_ENV_AUTO_INSTALL` on normal startup, added `--disable-auto-launch`, and raised readiness polling to `60s` so the splash waits until port `8188` truly responds.
+- [x] **Balanced `RemeshMesh` smoothing & normal/AO bake (`f7c5d45`, `4c04a85`):** Switched `BakeNormalMapFromMesh` and `BakeAmbientOcclusion` on Pixal3D to bake from the smoothed solid remesh instead of raw voxel soup, and balanced `smooth_iters` to `5` (full PBR) / `3` (fast) with `fix_poles: false` to preserve eyes/face/hair detail.
+- [x] **Removed optional `TRELLIS.2` from Settings & Step 2 UI (`e795312`):** Kept `Pixal3D INT8` + shared VAEs + optional `Direct3D-V3 1.1` refiner.
+- [x] **Auto-generate matching Front + Back view in Step 1 (`fe584dc`):** New 2D concepts now generate a full-res `1024×1024` front view followed automatically by a matching `1024×1024` back view (both BiRefNet cut out, saved in `concepts/`, Front stays active for Pixal3D, toggleable in *Advanced*).
+- [x] **Tests:** All `7/7` test files (`35/35` tests), `npm run typecheck`, and `npm run build` pass.
+
+### To Fix Tomorrow
+- [ ] **Residual "orange peel" / bumpy surface polish:** Fine-tune smoothing / surface cleanup further (especially on organic skin/torso and back side) without blurring eyes, mouth, and hair tips.
+- [ ] **Back-side hallucination / multi-view workflow:** Connect the newly saved back view to either ComfyUI's built-in `BakeTextureFromViews` (with matching `RenderMesh` camera rig) or evaluate true multi-view geometry (`pixal3d_multiview_int8_convrot.safetensors`).
+- [ ] **Rigged foot grounding & heel angle:** Investigate why rigged characters can stand tilted on the heel / toes angled up above `Y = 0`.
+- [ ] **Remove leftover `"TRELLIS.2"` copy** in Step 2's `StepGuideCard` (still says *"med Pixal3D eller TRELLIS.2"*).
+- [ ] **Default character scale option:** Consider optional auto-scale to `180 cm` (`1.8 m`) on character import (currently keeps Pixal3D's raw ~`0.87 m` unless `< 0.25 m` or `> 8 m`).
+- [ ] **Review Direct3D-V3 1.1 vs Pixal3D-only workflow** and decide whether to simplify Box 1 / Box 2 copy or add a `--disable-dynamic-vram` toggle in Settings.
+
+---
+
 ## Next Steps (External Tools / Optional Future Upgrades)
 - [ ] **Step 3 – Auto-Retopo to Clean Quads:** Add optional 1-click retopology from high-poly triangle mesh to clean animation-ready quad edge-flow (e.g. `AutoRemesher` CLI / Blender `QuadriFlow` / `ReQuad`), plus normal-map bake from the raw high-poly mesh.
 - [ ] **Optional Multi-View Pixal3D:** Consider adding `pixal3d_multiview_int8_convrot.safetensors` (~5.3 GB) for 4-view reconstruction when higher back/side fidelity is needed.
