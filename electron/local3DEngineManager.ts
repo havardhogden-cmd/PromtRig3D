@@ -742,6 +742,15 @@ export async function startLocal3DEngine(opts?: {
       managedComfyPort = port
       managedByApp = true
 
+      const uniRigDir = path.join(rootDir, 'ComfyUI', 'custom_nodes', 'ComfyUI-UniRig')
+      const uniRigReadyMarker = path.join(uniRigDir, '.prig_unirig_env_ready')
+      const hasUniRigDir = fsSync.existsSync(uniRigDir)
+      const needsUniRigFirstRun = hasUniRigDir && !fsSync.existsSync(uniRigReadyMarker)
+      const autoInstallEnvVal = needsUniRigFirstRun ? '1' : '0'
+      if (needsUniRigFirstRun) {
+        appendComfyLog('ComfyUI-UniRig first-run setup: enabling COMFY_ENV_AUTO_INSTALL=1', '[PromptRig3D] ')
+      }
+
       if (hasEmbeddedPy && hasMainPy) {
         proc = spawn(
           embeddedPy,
@@ -758,8 +767,9 @@ export async function startLocal3DEngine(opts?: {
           ],
           {
             cwd: rootDir,
-            // Avoid slow per-startup package/env checks from comfy_env (e.g. ComfyUI-UniRig)
-            env: { ...process.env, COMFY_ENV_AUTO_INSTALL: '0' },
+            // Enable COMFY_ENV_AUTO_INSTALL only on first startup after installing ComfyUI-UniRig;
+            // keep '0' afterwards so normal startups stay fast.
+            env: { ...process.env, COMFY_ENV_AUTO_INSTALL: autoInstallEnvVal },
             windowsHide: true,
             stdio: ['ignore', 'pipe', 'pipe']
           }
@@ -767,7 +777,7 @@ export async function startLocal3DEngine(opts?: {
       } else {
         proc = spawn('cmd.exe', ['/c', batFile], {
           cwd: rootDir,
-          env: { ...process.env, COMFY_ENV_AUTO_INSTALL: '0' },
+          env: { ...process.env, COMFY_ENV_AUTO_INSTALL: autoInstallEnvVal },
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe']
         })
@@ -820,6 +830,21 @@ export async function startLocal3DEngine(opts?: {
       }
 
       if (ready) {
+        if (needsUniRigFirstRun) {
+          try {
+            const checkRes = await fetch(`${comfyuiUrl.replace(/\/+$/, '')}/object_info/MIAAutoRig`, {
+              signal: AbortSignal.timeout(5000)
+            })
+            if (checkRes.ok) {
+              const info = (await checkRes.json()) as Record<string, unknown>
+              if (info && 'MIAAutoRig' in info) {
+                await fs.writeFile(uniRigReadyMarker, new Date().toISOString(), 'utf-8').catch(() => {})
+              }
+            }
+          } catch {
+            // Non-fatal; will retry auto-install check next restart if still missing
+          }
+        }
         return { success: true, running: true }
       }
 
@@ -1347,7 +1372,11 @@ export async function installLocal3DPack(
 
       const runCmd = (cmd: string, args: string[], cwd: string) =>
         new Promise<void>((resolve, reject) => {
-          const child = spawn(cmd, args, { cwd, windowsHide: true })
+          const child = spawn(cmd, args, {
+            cwd,
+            env: { ...process.env, COMFY_ENV_AUTO_INSTALL: '1' },
+            windowsHide: true
+          })
           let stderrTail = ''
           const onAbort = () => {
             try {
@@ -1438,6 +1467,8 @@ export async function installLocal3DPack(
         })
         await runCmd(embeddedPy, ['install.py'], targetDir)
       }
+      // Clear first-run marker so next ComfyUI launch verifies and finalizes comfy_env setup
+      await fs.rm(path.join(targetDir, '.prig_unirig_env_ready'), { force: true }).catch(() => {})
 
       if (pack.id === 'anim-hymotion') {
         const textEncoderPath = path.join(
