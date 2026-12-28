@@ -797,10 +797,39 @@ app.whenReady().then(async () => {
 
   // Auto-update support for packaged builds (active once publish feed / GitHub Releases is configured)
   if (app.isPackaged) {
+    const sendUpdateStatus = (payload: {
+      state: 'checking' | 'available' | 'downloading' | 'downloaded' | 'none' | 'error'
+      version?: string
+      percent?: number
+      message?: string
+    }) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('app:updateStatus', payload)
+      }
+    }
     try {
       autoUpdater.autoDownload = true
+      autoUpdater.on('checking-for-update', () => {
+        sendUpdateStatus({ state: 'checking' })
+      })
+      autoUpdater.on('update-available', (info) => {
+        sendUpdateStatus({ state: 'available', version: info?.version })
+      })
+      autoUpdater.on('download-progress', (prog) => {
+        sendUpdateStatus({
+          state: 'downloading',
+          percent: Math.round(prog?.percent ?? 0)
+        })
+      })
+      autoUpdater.on('update-downloaded', (info) => {
+        sendUpdateStatus({ state: 'downloaded', version: info?.version })
+      })
+      autoUpdater.on('update-not-available', () => {
+        sendUpdateStatus({ state: 'none' })
+      })
       autoUpdater.on('error', () => {
         // Silent when offline or before a publish feed is configured
+        sendUpdateStatus({ state: 'error' })
       })
       void autoUpdater.checkForUpdatesAndNotify().catch(() => {
         // Ignore update check failures on startup

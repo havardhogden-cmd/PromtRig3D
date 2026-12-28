@@ -11,7 +11,7 @@ import { StatusBar } from './components/StatusBar/StatusBar'
 import { SettingsModal, preloadLocal3DSettings } from './components/Modals/SettingsModal'
 import { ExportModal } from './components/Modals/ExportModal'
 import { ProjectHub } from './components/Home/ProjectHub'
-import { SplashPhase, StartupSplash } from './components/Home/StartupSplash'
+import { AppUpdateStatus, SplashPhase, StartupSplash } from './components/Home/StartupSplash'
 import { useEditorStore } from './store/useEditorStore'
 import { buildSceneSummary } from './utils/sceneRegistry'
 import { arrayBufferToBase64, exportSceneToArrayBuffer } from './utils/exportUtils'
@@ -36,8 +36,27 @@ export const App: React.FC = () => {
   const [splashVisible, setSplashVisible] = useState(true)
   const [splashPhase, setSplashPhase] = useState<SplashPhase>('checking')
   const [splashDetail, setSplashDetail] = useState<string | undefined>(undefined)
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null)
   const didAutoStartRef = useRef(false)
   const mountedRef = useRef(true)
+
+  useEffect(() => {
+    const api = window.promptrig3d
+    if (!api?.onUpdateStatus) return
+    return api.onUpdateStatus((payload) => {
+      setUpdateStatus(payload)
+      if (payload.state === 'downloaded') {
+        useEditorStore
+          .getState()
+          .showToast(
+            lang === 'no'
+              ? `Ny oppdatering${payload.version ? ` v${payload.version}` : ''} lastet ned! Start appen på nytt for å installere.`
+              : `New update${payload.version ? ` v${payload.version}` : ''} downloaded! Restart to install.`,
+            'success'
+          )
+      }
+    })
+  }, [lang])
 
   useEffect(() => {
     mountedRef.current = true
@@ -315,6 +334,7 @@ export const App: React.FC = () => {
           visible={splashVisible}
           phase={splashPhase}
           detail={splashDetail}
+          updateStatus={updateStatus}
           lang={lang}
           onSkip={() => setSplashVisible(false)}
         />
@@ -350,6 +370,7 @@ export const App: React.FC = () => {
         visible={splashVisible}
         phase={splashPhase}
         detail={splashDetail}
+        updateStatus={updateStatus}
         lang={lang}
         onSkip={() => setSplashVisible(false)}
       />

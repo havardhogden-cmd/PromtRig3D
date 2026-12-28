@@ -365,6 +365,14 @@ export interface PromptRig3DAPI {
   ) => Promise<{ success: boolean; freedGb: number; error?: string }>
   uninstallAllLocal3D: () => Promise<{ success: boolean; freedGb: number; error?: string }>
   uninstallApp?: () => Promise<{ success: boolean; error?: string }>
+  onUpdateStatus?: (
+    callback: (payload: {
+      state: 'checking' | 'available' | 'downloading' | 'downloaded' | 'none' | 'error'
+      version?: string
+      percent?: number
+      message?: string
+    }) => void
+  ) => () => void
   onLocal3DProgress: (callback: (progress: Local3DInstallProgress) => void) => () => void
 }
 

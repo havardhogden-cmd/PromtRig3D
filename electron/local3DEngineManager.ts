@@ -695,6 +695,76 @@ export async function getLocal3DEngineStatus(
   }
 }
 
+/**
+ * Patches comfy-env 0.4.1's isolation/metadata.py so a harmless C++ teardown crash
+ * (e.g. exit -1073741819 / 0xC0000005 from bpy/torch AFTER pickle.dump already wrote
+ * the complete node metadata) does not discard all 16 UniRig/MIA nodes as "0 nodes".
+ */
+export async function patchComfyEnvMetadataIfNeeded(rootDir: string): Promise<boolean> {
+  const metaPath = path.join(
+    rootDir,
+    'python_embeded',
+    'Lib',
+    'site-packages',
+    'comfy_env',
+    'isolation',
+    'metadata.py'
+  )
+  try {
+    const content = await fs.readFile(metaPath, 'utf-8')
+    const marker = '# PromptRig3D: recover valid metadata written before C++ teardown crash'
+    if (content.includes(marker)) return false
+
+    const target = [
+      '        if result.returncode != 0:',
+      '            rc = result.returncode',
+      '            hex_rc = f" 0x{rc & 0xFFFFFFFF:08X}" if sys.platform == "win32" and rc < 0 else ""',
+      '            stderr = result.stderr.decode("utf-8", errors="replace").strip()',
+      '            print(f"[comfy-env] Metadata scan failed for {package_name} "',
+      '                  f"(exit {rc}{hex_rc}, {elapsed:.1f}s):", file=sys.stderr, flush=True)',
+      '            for line in stderr.splitlines()[-10:]:',
+      '                print(f"[comfy-env]   {line}", file=sys.stderr, flush=True)',
+      '            return {"nodes": {}, "display": {}}'
+    ].join('\n')
+
+    const replacement = [
+      '        if result.returncode != 0:',
+      `            ${marker}`,
+      '            if os.path.exists(output_file) and os.path.getsize(output_file) > 0:',
+      '                try:',
+      '                    with open(output_file, "rb") as _rf:',
+      '                        _recovered = pickle.load(_rf)',
+      '                    if isinstance(_recovered, dict) and _recovered.get("nodes"):',
+      '                        print(f"[comfy-env] Recovered {len(_recovered[\'nodes\'])} node(s) for {package_name} despite teardown exit {result.returncode}", file=sys.stderr, flush=True)',
+      '                        try:',
+      '                            cache_file.write_bytes(pickle.dumps({"cache_key": cache_key, "payload": _recovered}))',
+      '                        except Exception:',
+      '                            pass',
+      '                        return _recovered',
+      '                except Exception:',
+      '                    pass',
+      '            rc = result.returncode',
+      '            hex_rc = f" 0x{rc & 0xFFFFFFFF:08X}" if sys.platform == "win32" and rc < 0 else ""',
+      '            stderr = result.stderr.decode("utf-8", errors="replace").strip()',
+      '            print(f"[comfy-env] Metadata scan failed for {package_name} "',
+      '                  f"(exit {rc}{hex_rc}, {elapsed:.1f}s):", file=sys.stderr, flush=True)',
+      '            for line in stderr.splitlines()[-10:]:',
+      '                print(f"[comfy-env]   {line}", file=sys.stderr, flush=True)',
+      '            return {"nodes": {}, "display": {}}'
+    ].join('\n')
+
+    const hasCrlf = content.includes('\r\n')
+    const normalized = content.replace(/\r\n/g, '\n')
+    if (!normalized.includes(target)) return false
+    const updated = normalized.replace(target, replacement)
+    await fs.writeFile(metaPath, hasCrlf ? updated.replace(/\n/g, '\r\n') : updated, 'utf-8')
+    appendComfyLog('Patched comfy-env metadata.py to recover UniRig nodes after teardown crash.', '[PromptRig3D] ')
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function startLocal3DEngine(opts?: {
   comfyuiUrl?: string
 }): Promise<{ success: boolean; running: boolean; external?: boolean; error?: string }> {
@@ -741,6 +811,8 @@ export async function startLocal3DEngine(opts?: {
       const port = parseComfyPort(comfyuiUrl)
       managedComfyPort = port
       managedByApp = true
+
+      await patchComfyEnvMetadataIfNeeded(rootDir)
 
       const uniRigDir = path.join(rootDir, 'ComfyUI', 'custom_nodes', 'ComfyUI-UniRig')
       const uniRigReadyMarker = path.join(uniRigDir, '.prig_unirig_env_ready')
@@ -1469,6 +1541,7 @@ export async function installLocal3DPack(
       }
       // Clear first-run marker so next ComfyUI launch verifies and finalizes comfy_env setup
       await fs.rm(path.join(targetDir, '.prig_unirig_env_ready'), { force: true }).catch(() => {})
+      await patchComfyEnvMetadataIfNeeded(rootDir)
 
       if (pack.id === 'anim-hymotion') {
         const textEncoderPath = path.join(

@@ -1,13 +1,21 @@
 import React, { useEffect, useState } from 'react'
-import { Cpu, CheckCircle2, AlertTriangle, Boxes, Sparkles } from 'lucide-react'
+import { Cpu, CheckCircle2, AlertTriangle, Boxes, Sparkles, Download } from 'lucide-react'
 import { t } from '../../utils/i18n'
 
 export type SplashPhase = 'checking' | 'starting' | 'loading_models' | 'ready' | 'error'
+
+export interface AppUpdateStatus {
+  state: 'checking' | 'available' | 'downloading' | 'downloaded' | 'none' | 'error'
+  version?: string
+  percent?: number
+  message?: string
+}
 
 interface StartupSplashProps {
   visible: boolean
   phase: SplashPhase
   detail?: string
+  updateStatus?: AppUpdateStatus | null
   lang: 'en' | 'no'
   onSkip: () => void
 }
@@ -24,6 +32,7 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
   visible,
   phase,
   detail,
+  updateStatus,
   lang,
   onSkip
 }) => {
@@ -233,6 +242,44 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
               {detail}
             </p>
           )}
+
+          {updateStatus &&
+            (updateStatus.state === 'available' ||
+              updateStatus.state === 'downloading' ||
+              updateStatus.state === 'downloaded') && (
+              <div className="mt-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-200 flex flex-col gap-1.5">
+                <div className="flex items-center justify-center gap-1.5 font-medium">
+                  <Download className="w-3.5 h-3.5 text-sky-400 animate-bounce shrink-0" />
+                  <span>
+                    {updateStatus.state === 'downloaded'
+                      ? t(
+                          lang,
+                          `Update ${updateStatus.version ? `v${updateStatus.version}` : ''} ready — restart to apply!`,
+                          `Oppdatering ${updateStatus.version ? `v${updateStatus.version}` : ''} klar — start på nytt for å installere!`
+                        )
+                      : updateStatus.state === 'downloading'
+                      ? t(
+                          lang,
+                          `Downloading new update${updateStatus.version ? ` v${updateStatus.version}` : ''}… ${updateStatus.percent ?? 0}%`,
+                          `Laster ned ny oppdatering${updateStatus.version ? ` v${updateStatus.version}` : ''}… ${updateStatus.percent ?? 0} %`
+                        )
+                      : t(
+                          lang,
+                          `New update available${updateStatus.version ? ` (v${updateStatus.version})` : ''}…`,
+                          `Ny oppdatering funnet${updateStatus.version ? ` (v${updateStatus.version})` : ''}…`
+                        )}
+                  </span>
+                </div>
+                {updateStatus.state === 'downloading' && (
+                  <div className="h-1 w-full rounded-full bg-slate-900 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-sky-400 transition-all duration-300"
+                      style={{ width: `${Math.max(5, Math.min(100, updateStatus.percent ?? 0))}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
         </div>
 
         {/* Skip / Continue button */}

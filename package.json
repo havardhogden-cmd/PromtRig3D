@@ -1,6 +1,6 @@
 {
   "name": "promptrig3d",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "PromptRig3D - AI-driven 3D modeling editor for game developers",
   "main": "dist-electron/main.cjs",
   "author": "PromptRig3D",
