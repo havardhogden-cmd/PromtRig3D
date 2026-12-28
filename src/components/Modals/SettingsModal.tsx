@@ -26,6 +26,40 @@ import { refreshAvailableModelsAndEngines } from '../../utils/modelDiscovery'
 import { getPackLocalizedText, getRequirementBadge, t } from '../../utils/i18n'
 import { LanguageToggle } from '../Toolbar/LanguageToggle'
 
+interface PreloadedLocal3DSettings {
+  packs: Local3DPackDefinition[]
+  status: Local3DEngineStatus | null
+  storage: Local3DStorageInfo | null
+  defaultProjectsDir: string
+  logs: string[]
+}
+
+let preloadedCache: PreloadedLocal3DSettings | null = null
+
+export async function preloadLocal3DSettings(comfyuiUrl: string): Promise<PreloadedLocal3DSettings | null> {
+  const api = window.promptrig3d
+  if (!api) return null
+  try {
+    const [p, s, st, dp, logRes] = await Promise.all([
+      api.getLocal3DPacks(),
+      api.getLocal3DEngineStatus(comfyuiUrl),
+      api.getLocal3DStorageInfo(),
+      api.getDefaultProjectsFolder ? api.getDefaultProjectsFolder().catch(() => null) : Promise.resolve(null),
+      api.getLocal3DEngineLogs ? api.getLocal3DEngineLogs().catch(() => null) : Promise.resolve(null)
+    ])
+    preloadedCache = {
+      packs: p,
+      status: s,
+      storage: st,
+      defaultProjectsDir: dp?.path ?? '',
+      logs: logRes?.logs ?? []
+    }
+    return preloadedCache
+  } catch {
+    return null
+  }
+}
+
 export const SettingsModal: React.FC = () => {
   const open = useEditorStore((s) => s.settingsModalOpen)
   const setOpen = useEditorStore((s) => s.setSettingsModalOpen)
@@ -35,15 +69,15 @@ export const SettingsModal: React.FC = () => {
   const mcpStatus = useEditorStore((s) => s.mcpStatus)
   const lang = settings.language
 
-  const [packs, setPacks] = useState<Local3DPackDefinition[]>([])
-  const [status, setStatus] = useState<Local3DEngineStatus | null>(null)
-  const [storage, setStorage] = useState<Local3DStorageInfo | null>(null)
-  const [defaultProjectsDir, setDefaultProjectsDir] = useState<string>('')
+  const [packs, setPacks] = useState<Local3DPackDefinition[]>(() => preloadedCache?.packs ?? [])
+  const [status, setStatus] = useState<Local3DEngineStatus | null>(() => preloadedCache?.status ?? null)
+  const [storage, setStorage] = useState<Local3DStorageInfo | null>(() => preloadedCache?.storage ?? null)
+  const [defaultProjectsDir, setDefaultProjectsDir] = useState<string>(() => preloadedCache?.defaultProjectsDir ?? '')
   const [progressMap, setProgressMap] = useState<Partial<Record<Local3DPackId, Local3DInstallProgress>>>({})
   const [selectedOptional, setSelectedOptional] = useState<Set<Local3DPackId>>(
     () => new Set<Local3DPackId>(['img2d-zimage', 'img2d-birefnet', 'rig-mia'])
   )
-  const [logs, setLogs] = useState<string[]>([])
+  const [logs, setLogs] = useState<string[]>(() => preloadedCache?.logs ?? [])
   const [showLogs, setShowLogs] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [isLoadingInitial, setIsLoadingInitial] = useState(false)
@@ -53,32 +87,27 @@ export const SettingsModal: React.FC = () => {
 
   const refreshLocal3D = useCallback(async () => {
     if (!api) return
-    try {
-      const [p, s, st] = await Promise.all([
-        api.getLocal3DPacks(),
-        api.getLocal3DEngineStatus(settings.comfyuiUrl),
-        api.getLocal3DStorageInfo()
-      ])
-      setPacks(p)
-      setStatus(s)
-      setStorage(st)
-      if (api.getDefaultProjectsFolder) {
-        const dp = await api.getDefaultProjectsFolder()
-        setDefaultProjectsDir(dp.path)
-      }
-      if (api.getLocal3DEngineLogs) {
-        const logRes = await api.getLocal3DEngineLogs()
-        setLogs(logRes.logs ?? [])
-      }
-    } catch {
-      // Ignore if unavailable in browser preview
-    }
+    const next = await preloadLocal3DSettings(settings.comfyuiUrl)
+    if (!next) return
+    setPacks(next.packs)
+    setStatus(next.status)
+    setStorage(next.storage)
+    setDefaultProjectsDir(next.defaultProjectsDir)
+    setLogs(next.logs)
   }, [api, settings.comfyuiUrl])
 
   useEffect(() => {
     if (!open) return
     let active = true
-    if (packs.length === 0) setIsLoadingInitial(true)
+    if (preloadedCache && packs.length === 0) {
+      setPacks(preloadedCache.packs)
+      setStatus(preloadedCache.status)
+      setStorage(preloadedCache.storage)
+      setDefaultProjectsDir(preloadedCache.defaultProjectsDir)
+      setLogs(preloadedCache.logs)
+    }
+    const needsSpinner = packs.length === 0 && !preloadedCache
+    if (needsSpinner) setIsLoadingInitial(true)
     void refreshLocal3D().finally(() => {
       if (active) setIsLoadingInitial(false)
     })

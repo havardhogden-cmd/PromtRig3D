@@ -8,7 +8,7 @@ import { Concept2DViewport } from './components/Viewport/Concept2DViewport'
 import { OutlinerPanel } from './components/RightPanel/OutlinerPanel'
 import { InspectorPanel } from './components/RightPanel/InspectorPanel'
 import { StatusBar } from './components/StatusBar/StatusBar'
-import { SettingsModal } from './components/Modals/SettingsModal'
+import { SettingsModal, preloadLocal3DSettings } from './components/Modals/SettingsModal'
 import { ExportModal } from './components/Modals/ExportModal'
 import { ProjectHub } from './components/Home/ProjectHub'
 import { SplashPhase, StartupSplash } from './components/Home/StartupSplash'
@@ -88,7 +88,10 @@ export const App: React.FC = () => {
         }
         setSplashPhase('loading_models')
         setSplashDetail(undefined)
-        await refreshAvailableModelsAndEngines()
+        await Promise.all([
+          refreshAvailableModelsAndEngines(),
+          preloadLocal3DSettings(comfyuiUrl)
+        ])
         finishReady(450)
       } catch (err) {
         if (!mountedRef.current) return
