@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { autoUpdater } from 'electron-updater'
 import path from 'node:path'
 import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
@@ -766,6 +767,21 @@ app.whenReady().then(async () => {
   ipcMain.handle('local3d:uninstallAll', () => uninstallAllLocal3D())
 
   await createWindow()
+
+  // Auto-update support for packaged builds (active once publish feed / GitHub Releases is configured)
+  if (app.isPackaged) {
+    try {
+      autoUpdater.autoDownload = true
+      autoUpdater.on('error', () => {
+        // Silent when offline or before a publish feed is configured
+      })
+      void autoUpdater.checkForUpdatesAndNotify().catch(() => {
+        // Ignore update check failures on startup
+      })
+    } catch {
+      // Ignore if app-update.yml is not present yet
+    }
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
