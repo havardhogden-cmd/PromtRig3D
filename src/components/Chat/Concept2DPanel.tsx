@@ -128,6 +128,7 @@ export const Concept2DPanel: React.FC = () => {
   const [editStrength, setEditStrength] = useState(0.8)
   const [seed, setSeed] = useState('')
   const [steps, setSteps] = useState(9)
+  const [autoBackView, setAutoBackView] = useState(true)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
   const [isRemovingBg, setIsRemovingBg] = useState(false)
@@ -441,6 +442,7 @@ export const Concept2DPanel: React.FC = () => {
               'Nytt konsept klart! Tips: bli i «Nytt» for å prøve nye variasjoner, eller velg «Rediger» for små justeringer.'
             )
 
+      let frontFinalImage = dataUrl
       try {
         const cutout = isBiRefNetInstalled
           ? await runBiRefNetCutout(dataUrl, abort.signal)
@@ -448,6 +450,7 @@ export const Concept2DPanel: React.FC = () => {
         if (useEditorStore.getState().activeProjectId !== startedProjectId) {
           return
         }
+        frontFinalImage = cutout
         // Push only the final cutout into the Versions strip (raw is still saved in concepts/)
         pushConcept2DImage(cutout, [cutoutName, rawName])
         void saveImageToProjectFolder(cutout, cutoutName)
@@ -460,6 +463,91 @@ export const Concept2DPanel: React.FC = () => {
         }
         pushConcept2DImage(dataUrl, [rawName])
         finalNote = 'Image saved. Click Remove BG if you want to cut out the background.'
+      }
+
+      // Automatically generate a matching full-resolution Back view for every new concept
+      if (mode === 'new' && autoBackView && !abort.signal.aborted) {
+        try {
+          setStatusText(
+            t(lang, 'Step 2/2: Generating matching back view…', 'Steg 2/2: Lager matchende bakside…')
+          )
+          const flatGrayBack = await compositeOntoNeutralGray(frontFinalImage)
+          const uploadedBackSrc = await uploadImageToComfyUI(
+            settings.comfyuiUrl,
+            flatGrayBack,
+            `concept_back_src_${ts}.png`,
+            abort.signal
+          )
+          const backPrompt = `${cleanPrompt}, strict rear back view seen directly from behind, exact same proportions, exact same outfit colors and materials, no face visible, back of head and back clearly visible, flat even neutral studio lighting`
+          const backWorkflow = buildZImageEditWorkflow(uploadedBackSrc.filename, backPrompt, {
+            denoise: 0.85,
+            steps,
+            style: imageStyle,
+            pose: imagePose,
+            seed: sanitizedSeed
+          })
+          const backClientId = `promptrig-back-${Date.now()}`
+          const backPromptId = await queueComfyWorkflow(settings.comfyuiUrl, backWorkflow, backClientId, abort.signal)
+          setCurrentPromptId(backPromptId)
+          const backOutputs = await pollComfyJob(
+            settings.comfyuiUrl,
+            backPromptId,
+            (p) => {
+              const txt =
+                p.statusText ||
+                (p.percent !== undefined ? `Working (${Math.round(p.percent)}%)...` : 'Working...')
+              setStatusText(`${t(lang, 'Back view', 'Bakside')}: ${txt}`)
+            },
+            abort.signal,
+            backClientId
+          )
+          const backOut = backOutputs.find((o) => /\.(png|jpg|jpeg|webp)$/i.test(o.filename)) ?? backOutputs[0]
+          if (backOut) {
+            const { blob: backBlob } = await downloadComfyOutput(settings.comfyuiUrl, backOut, abort.signal)
+            const backRawDataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () =>
+                typeof reader.result === 'string'
+                  ? resolve(reader.result)
+                  : reject(new Error('Failed to read generated back view image.'))
+              reader.onerror = () => reject(new Error('Failed to read generated back view image.'))
+              reader.readAsDataURL(backBlob)
+            })
+            if (useEditorStore.getState().activeProjectId === startedProjectId) {
+              const backRawName = `concept_${ts}_back_raw.png`
+              const backCutoutName = `concept_${ts}_back_cutout.png`
+              void saveImageToProjectFolder(backRawDataUrl, backRawName)
+              let backFinal = backRawDataUrl
+              try {
+                backFinal = isBiRefNetInstalled
+                  ? await runBiRefNetCutout(backRawDataUrl, abort.signal)
+                  : await removeBackgroundLocally(backRawDataUrl, 38)
+                void saveImageToProjectFolder(backFinal, backCutoutName)
+                pushConcept2DImage(backFinal, [backCutoutName, backRawName])
+              } catch (backCutErr) {
+                if ((backCutErr as Error)?.name === 'AbortError') throw backCutErr
+                pushConcept2DImage(backRawDataUrl, [backRawName])
+              }
+              // Keep the Front view active as the primary 3D reference while keeping Back right beside it in Versions
+              useEditorStore.getState().setReferenceImage(frontFinalImage)
+              finalNote = t(
+                lang,
+                'Front + matching Back view generated! Both are saved in concepts/ (Front is active for 3D).',
+                'Forside + matchende bakside generert! Begge ligger i concepts/ og versjonsstripen (Forside er aktiv for 3D).'
+              )
+            }
+          }
+        } catch (backErr) {
+          if ((backErr as Error)?.name === 'AbortError') {
+            throw backErr
+          }
+          // Non-fatal: front view is already saved and ready
+          finalNote += t(
+            lang,
+            ' (Back view skipped due to an error.)',
+            ' (Baksiden ble hoppet over pga. en feil.)'
+          )
+        }
       }
 
       setBasePromptMemory(nextBasePromptMemory)
@@ -893,6 +981,21 @@ export const Concept2DPanel: React.FC = () => {
                   />
                 </label>
               </div>
+              <label className="flex items-center gap-2 pt-1 text-[10px] text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoBackView}
+                  onChange={(e) => setAutoBackView(e.target.checked)}
+                  className="accent-sky-500"
+                />
+                <span>
+                  {t(
+                    lang,
+                    'Auto-generate matching back view (saved in concepts/)',
+                    'Lag matchende bakside automatisk (lagres i concepts/)'
+                  )}
+                </span>
+              </label>
             </div>
           )}
         </div>
