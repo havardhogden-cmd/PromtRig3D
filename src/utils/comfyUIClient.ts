@@ -1030,8 +1030,8 @@ export function buildImageTo3DWorkflow(
           'sign_mode.qef': false,
           band: 1.0,
           project_back: 0.0,
-          fix_poles: true,
-          smooth_iters: 6,
+          fix_poles: false,
+          smooth_iters: 3,
           drop_small_components: 0.01,
           precluster_max_verts: 20_000_000
         }
@@ -1185,8 +1185,8 @@ export function buildImageTo3DWorkflow(
         'sign_mode.qef': false,
         band: 1.0,
         project_back: 0.0,
-        fix_poles: true,
-        smooth_iters: 10,
+        fix_poles: false,
+        smooth_iters: 5,
         drop_small_components: 0.01,
         precluster_max_verts: 20_000_000
       }
