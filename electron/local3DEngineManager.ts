@@ -786,10 +786,21 @@ export async function startLocal3DEngine(opts?: {
       if (hasEmbeddedPy && hasMainPy) {
         proc = spawn(
           embeddedPy,
-          ['-s', mainPy, '--listen', '127.0.0.1', '--port', String(port), '--enable-cors-header', '*'],
+          [
+            '-s',
+            mainPy,
+            '--listen',
+            '127.0.0.1',
+            '--port',
+            String(port),
+            '--enable-cors-header',
+            '*',
+            '--disable-auto-launch'
+          ],
           {
             cwd: rootDir,
-            env: { ...process.env, COMFY_ENV_AUTO_INSTALL: '1' },
+            // Avoid slow per-startup package/env checks from comfy_env (e.g. ComfyUI-UniRig)
+            env: { ...process.env, COMFY_ENV_AUTO_INSTALL: '0' },
             windowsHide: true,
             stdio: ['ignore', 'pipe', 'pipe']
           }
@@ -797,7 +808,7 @@ export async function startLocal3DEngine(opts?: {
       } else {
         proc = spawn('cmd.exe', ['/c', batFile], {
           cwd: rootDir,
-          env: { ...process.env, COMFY_ENV_AUTO_INSTALL: '1' },
+          env: { ...process.env, COMFY_ENV_AUTO_INSTALL: '0' },
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe']
         })
@@ -835,21 +846,33 @@ export async function startLocal3DEngine(opts?: {
         }
       })
 
-      for (let i = 0; i < 30; i++) {
+      // Wait up to 60s for ComfyUI's HTTP server to actually respond so the splash screen
+      // stays accurate instead of declaring ready after 15s while Python is still importing.
+      let ready = false
+      for (let i = 0; i < 120; i++) {
         if (managedComfyProcess !== currentProc || currentProc.exitCode !== null) {
           break
         }
         if (await checkExternalComfyUI(comfyuiUrl)) {
-          return { success: true, running: true }
+          ready = true
+          break
         }
         await new Promise((r) => setTimeout(r, 500))
       }
 
+      if (ready) {
+        return { success: true, running: true }
+      }
+
       const running = Boolean(managedComfyProcess === currentProc && currentProc.exitCode === null)
       return {
-        success: running && !lastComfyExitError,
+        success: false,
         running,
-        ...(lastComfyExitError ? { error: lastComfyExitError } : {})
+        error:
+          lastComfyExitError ??
+          (running
+            ? 'ComfyUI is still starting up (timed out after 60s). It will keep loading in the background.'
+            : 'ComfyUI stopped before responding.')
       }
     } catch (err) {
       stopState.stoppedIntentionally = true
