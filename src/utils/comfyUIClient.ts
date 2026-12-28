@@ -1032,7 +1032,7 @@ export function buildImageTo3DWorkflow(
           project_back: 0.0,
           fix_poles: false,
           smooth_iters: 3,
-          drop_small_components: 0.01,
+          drop_small_components: 0.05,
           precluster_max_verts: 20_000_000
         }
       }
@@ -1187,7 +1187,7 @@ export function buildImageTo3DWorkflow(
         project_back: 0.0,
         fix_poles: false,
         smooth_iters: 5,
-        drop_small_components: 0.01,
+        drop_small_components: 0.05,
         precluster_max_verts: 20_000_000
       }
     }
