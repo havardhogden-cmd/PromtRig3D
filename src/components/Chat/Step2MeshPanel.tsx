@@ -216,47 +216,26 @@ export const Step2MeshPanel: React.FC<Step2MeshPanelProps> = (props) => {
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-1">
+        <div className="grid grid-cols-1 gap-1">
           <button
             type="button"
             onClick={() => (pixal3dInstalled ? setBaseMeshModel('pixal3d') : onOpenSettings())}
             className={`py-1.5 px-2 rounded text-[10px] font-semibold border transition text-left ${
-              baseMeshModel === 'pixal3d'
+              baseMeshModel === 'pixal3d' || !trellisInstalled
                 ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
                 : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
             }`}
           >
             <div className="flex items-center justify-between gap-1">
-              <span>Pixal3D</span>
+              <span>Pixal3D INT8</span>
               {!pixal3dInstalled && (
                 <span className="text-[8px] text-amber-300 font-normal">8.2 GB</span>
               )}
             </div>
             <div className="text-[8px] font-normal opacity-80">
               {pixal3dInstalled
-                ? t(lang, 'Default · Best faces!', 'Standard · Best ansikt!')
+                ? t(lang, 'Primary model · Full 2K/4K PBR textures', 'Hovedmodell · Fulle 2K/4K PBR-teksturer')
                 : t(lang, 'Install primary model', 'Installer hovedmodell')}
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => (trellisInstalled ? setBaseMeshModel('trellis2') : onOpenSettings())}
-            className={`py-1.5 px-2 rounded text-[10px] font-semibold border transition text-left ${
-              baseMeshModel === 'trellis2'
-                ? 'bg-sky-600/25 border-sky-500 text-sky-200'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1">
-              <span>TRELLIS.2</span>
-              {!trellisInstalled && (
-                <span className="text-[8px] text-slate-400 font-normal">opt.</span>
-              )}
-            </div>
-            <div className="text-[8px] font-normal opacity-80">
-              {trellisInstalled
-                ? t(lang, 'Optional alternative', 'Valgfritt alternativ')
-                : t(lang, 'Optional (not installed)', 'Valgfri (ikke installert)')}
             </div>
           </button>
         </div>

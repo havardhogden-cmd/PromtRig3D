@@ -139,47 +139,6 @@ export const LOCAL_3D_PACKS: Local3DPackDefinition[] = [
     category: 'mesh'
   },
   {
-    id: 'mesh-trellis2',
-    title: 'TRELLIS.2 – Alternative Image → 3D',
-    description: 'Optional alternative image-to-3D model (shares VAEs with Pixal3D). You can safely remove this if you only use Pixal3D (~6.1 GB saved).',
-    technicalName: 'Trellis 2 (INT8 + DINOv3 + Shared VAEs)',
-    estimatedSizeGb: 6.1,
-    vramRequiredGb: 8.0,
-    requiresCore: true,
-    requirement: 'optional',
-    installable: true,
-    stepLabel: 'Step 2',
-    ownedPaths: [
-      'ComfyUI/models/diffusion_models/trellis_2_int8_convrot.safetensors',
-      'ComfyUI/models/clip_vision/dino_v3_vit_l.safetensors',
-      'ComfyUI/models/vae/trellis_2_shape_vae_bf16.safetensors',
-      'ComfyUI/models/vae/trellis_2_texture_vae_bf16.safetensors'
-    ],
-    downloadFiles: [
-      {
-        url: 'https://huggingface.co/Comfy-Org/TRELLIS.2/resolve/main/diffusion_models/trellis_2_int8_convrot.safetensors',
-        relativePath: 'ComfyUI/models/diffusion_models/trellis_2_int8_convrot.safetensors',
-        approxMb: 5010
-      },
-      {
-        url: 'https://huggingface.co/Comfy-Org/TRELLIS.2/resolve/main/clip_vision/dino_v3_vit_l.safetensors',
-        relativePath: 'ComfyUI/models/clip_vision/dino_v3_vit_l.safetensors',
-        approxMb: 1156
-      },
-      {
-        url: 'https://huggingface.co/Comfy-Org/TRELLIS.2/resolve/main/vae/trellis_2_shape_vae_bf16.safetensors',
-        relativePath: 'ComfyUI/models/vae/trellis_2_shape_vae_bf16.safetensors',
-        approxMb: 1045
-      },
-      {
-        url: 'https://huggingface.co/Comfy-Org/TRELLIS.2/resolve/main/vae/trellis_2_texture_vae_bf16.safetensors',
-        relativePath: 'ComfyUI/models/vae/trellis_2_texture_vae_bf16.safetensors',
-        approxMb: 905
-      }
-    ],
-    category: 'mesh'
-  },
-  {
     id: 'img2d-zimage',
     title: '2D Concept Generator (Z-Image-Turbo)',
     description:
