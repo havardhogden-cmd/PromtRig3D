@@ -10,7 +10,11 @@ import {
 } from '../sceneRegistry'
 import { useEditorStore } from '../../store/useEditorStore'
 import { getConceptImageKey } from '../projectManager'
-import { getExternalGeometry, registerExternalGeometry } from '../glbImporter'
+import {
+  getExternalGeometry,
+  registerExternalGeometry,
+  smoothSplitVertexNormals
+} from '../glbImporter'
 import type { SceneNodeData } from '../../types/scene'
 
 describe('core audit fixes', () => {
@@ -426,5 +430,37 @@ describe('core audit fixes', () => {
       geom.dispose()
       mat.dispose()
     }
+  })
+
+  it('smoothSplitVertexNormals welds duplicate positions for smooth normals without altering vertex count', () => {
+    const raw = new THREE.BoxGeometry(1, 1, 1).toNonIndexed()
+    raw.computeVertexNormals()
+    const origVertCount = raw.attributes.position.count
+    expect(raw.index).toBeNull()
+
+    smoothSplitVertexNormals(raw)
+    expect(raw.attributes.position.count).toBe(origVertCount)
+
+    // All vertices at corner (+0.5, +0.5, +0.5) should share the exact same smooth outward normal
+    const pos = raw.attributes.position
+    const norm = raw.attributes.normal
+    const cornerNormals: number[][] = []
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getX(i) > 0.4 && pos.getY(i) > 0.4 && pos.getZ(i) > 0.4) {
+        cornerNormals.push([norm.getX(i), norm.getY(i), norm.getZ(i)])
+      }
+    }
+    expect(cornerNormals.length).toBeGreaterThanOrEqual(3)
+    const [refX, refY, refZ] = cornerNormals[0]
+    expect(Math.hypot(refX, refY, refZ)).toBeCloseTo(1, 4)
+    expect(refX).toBeGreaterThan(0.2)
+    expect(refY).toBeGreaterThan(0.2)
+    expect(refZ).toBeGreaterThan(0.2)
+    for (const [nx, ny, nz] of cornerNormals) {
+      expect(nx).toBeCloseTo(refX, 5)
+      expect(ny).toBeCloseTo(refY, 5)
+      expect(nz).toBeCloseTo(refZ, 5)
+    }
+    raw.dispose()
   })
 })

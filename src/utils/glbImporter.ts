@@ -50,6 +50,67 @@ function disposeTextureAndBitmap(tex: THREE.Texture): void {
   }
 }
 
+/**
+ * Recomputes smooth, area-weighted vertex normals by welding duplicate vertex positions
+ * ONLY for the normal calculation (without modifying vertex order, UVs, skinIndex, or skinWeight).
+ * Fixes faceted / flat-shaded "disco ball" triangles produced when UniRig/MIA unwelds FBX meshes.
+ */
+export function smoothSplitVertexNormals(geom: THREE.BufferGeometry): void {
+  const pos = geom.getAttribute('position')
+  if (!pos || pos.count < 3) return
+  const index = geom.index
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3)
+  if (triCount <= 0) return
+
+  const keyToSum = new Map<string, [number, number, number]>()
+  const vertKeys = new Array<string>(pos.count)
+  const scale = 1e4
+
+  for (let i = 0; i < pos.count; i++) {
+    const key = `${Math.round(pos.getX(i) * scale)},${Math.round(pos.getY(i) * scale)},${Math.round(pos.getZ(i) * scale)}`
+    vertKeys[i] = key
+    if (!keyToSum.has(key)) {
+      keyToSum.set(key, [0, 0, 0])
+    }
+  }
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = index ? index.getX(t * 3) : t * 3
+    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1
+    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2
+
+    const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0)
+    const e1x = pos.getX(i1) - x0, e1y = pos.getY(i1) - y0, e1z = pos.getZ(i1) - z0
+    const e2x = pos.getX(i2) - x0, e2y = pos.getY(i2) - y0, e2z = pos.getZ(i2) - z0
+
+    // Area-weighted face normal = cross(e1, e2)
+    const nx = e1y * e2z - e1z * e2y
+    const ny = e1z * e2x - e1x * e2z
+    const nz = e1x * e2y - e1y * e2x
+
+    const s0 = keyToSum.get(vertKeys[i0])!
+    s0[0] += nx; s0[1] += ny; s0[2] += nz
+    const s1 = keyToSum.get(vertKeys[i1])!
+    s1[0] += nx; s1[1] += ny; s1[2] += nz
+    const s2 = keyToSum.get(vertKeys[i2])!
+    s2[0] += nx; s2[1] += ny; s2[2] += nz
+  }
+
+  const normals = new Float32Array(pos.count * 3)
+  for (let i = 0; i < pos.count; i++) {
+    const s = keyToSum.get(vertKeys[i])!
+    const len = Math.hypot(s[0], s[1], s[2])
+    if (len > 1e-8) {
+      normals[i * 3] = s[0] / len
+      normals[i * 3 + 1] = s[1] / len
+      normals[i * 3 + 2] = s[2] / len
+    } else {
+      normals[i * 3 + 1] = 1
+    }
+  }
+  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3))
+}
+
 function disposeMaterialsOnly(root: THREE.Object3D): void {
   const materials = new Set<THREE.Material>()
   const textures = new Set<THREE.Texture>()
@@ -449,8 +510,22 @@ export async function parseGlbArrayBufferToSceneNodes(
         if (obj instanceof THREE.Mesh) {
           obj.castShadow = true
           obj.receiveShadow = true
-          if (obj.geometry && !obj.geometry.getAttribute('normal')) {
-            obj.geometry.computeVertexNormals()
+          if (obj.geometry) {
+            // UniRig/MIA exports unwelded FBX/GLB meshes with ~3-4x split vertices and flat
+            // per-triangle normals; recompute smooth area-weighted normals by welded position
+            // so metallic PBR armor and skin match the smooth pre-rig GLB!
+            const posAttr = obj.geometry.getAttribute('position')
+            const triCount = obj.geometry.index
+              ? obj.geometry.index.count / 3
+              : posAttr
+                ? posAttr.count / 3
+                : 0
+            const looksUnwelded = Boolean(
+              posAttr && (!obj.geometry.index || (triCount > 0 && posAttr.count > triCount * 1.8))
+            )
+            if (isFbx || looksUnwelded || !obj.geometry.getAttribute('normal')) {
+              smoothSplitVertexNormals(obj.geometry)
+            }
           }
           const rawMats = Array.isArray(obj.material) ? obj.material : [obj.material]
           const convertedMats = rawMats.map((m) => {
