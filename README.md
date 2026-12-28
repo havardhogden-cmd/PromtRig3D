@@ -7,6 +7,7 @@
 - **Lifecycle & VRAM:** ComfyUI auto-starts behind an animated **Startup Splash Screen** (preloading Settings, model packs, and storage info while the GPU engine initializes) and stops cleanly on exit. Only one GPU job runs at a time, with `POST /free` VRAM clearing and live VRAM monitoring in the bottom status bar.
 - **Self-Contained Project Folders:** Every project lives in a chosen folder on disk (`project.prig.json`, `concepts/`, `models/`, `exports/`). Reopening a project auto-reloads both `concepts/` images and the saved `.glb` from `models/`.
 - **Portable Engine & Pack Manager:** Fresh writable installs store `local-3d-engine/` next to the app. Settings lists only real, installable packs grouped into `REQUIRED` / `RECOMMENDED & OPTIONAL`, with live GB totals and one-click **Uninstall All**.
+- **Windows Installer, Auto-Updates & Uninstall:** Packaged NSIS + Portable releases use `electron-updater` against GitHub Releases with a live download/ready progress banner on `StartupSplash`. Settings also includes in-app **Uninstall App** (`Avinstaller app`), **Uninstall All Packs**, and selectable ANSI-clean ComfyUI logs with 1-click **Copy Log**.
 
 ## 5-Step Guided Local Studio Pipeline
 Every step includes a live **EN / NO** **StepGuideCard**, live completion checkmarks in `PipelineBar`, and a beginner 1-click **"What are you making?"** selector (`Character`, `Hero/Boss`, `Prop/Item`, `Creature`):
@@ -29,7 +30,7 @@ Every step includes a live **EN / NO** **StepGuideCard**, live completion checkm
    - **LOD / Decimate Optimizer:** Runs native ComfyUI `WeldVertices` → optional `FillHoles` → `DecimateMesh` → `MeshSmoothNormals` and saves a separate **geometry-only** `lod_*.glb` copy (original full-PBR `.glb` stays untouched, with a 1-click return button).
    - **Export Formats:** **`.GLB` (Recommended — full PBR, skeleton & animations)** for Blender, Unity, Godot, and Unreal. Legacy ASCII `.FBX` and `.OBJ` are available for geometry-only workflows with clear in-app limitations notes.
 4. **Auto-Rigging (UniRig / MIA + Mixamo Bridge)**
-   - Optional **experimental** `ComfyUI-UniRig` custom-node pack (supports **MIA** for humanoids with `no_fingers` ON by default, and **UniRig** for creatures). Requires Git, `install.py` dependencies, and a ComfyUI restart.
+   - Optional **experimental** `ComfyUI-UniRig` custom-node pack (supports **MIA** for humanoids with `no_fingers` ON by default, and **UniRig** for creatures). Requires Git, `install.py` dependencies, and a ComfyUI restart. Automatically patches `comfy-env 0.4.1` metadata recovery on Windows so teardown crashes (`0xC0000005`) do not drop loaded nodes.
    - Live `/object_info` verification: Step 4 only shows ready when the nodes are actually loaded in ComfyUI — otherwise displays `Nodes missing in ComfyUI` + **Restart ComfyUI**.
    - **Built-in Mixamo Bridge:** 1-click *Export .GLB* → Mixamo.com → *Import Rig* right back into the viewport.
 5. **Animation & Live Preview** *(Coming Soon — the step is disabled in the pipeline bar)*
@@ -51,4 +52,4 @@ npm run electron:start  # Build and launch Electron locally
 npm run dist:win        # Package Windows .exe (portable + NSIS) in release/
 ```
 
-See [ROADMAP.md](./ROADMAP.md) for development status and next steps.
+See [ROADMAP.md](./ROADMAP.md) for development status and next steps, and [HANDOFF.md](./HANDOFF.md) for a fresh-chat handoff summary.

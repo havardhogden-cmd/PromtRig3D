@@ -198,8 +198,16 @@ Full 4-spors kodegjennomgang er ferdig. Følgende endringer er lagt inn i arbeid
 - [x] **Removed floating side triangle shards (`15d6f4b`):** Raised `RemeshMesh` `drop_small_components` from `0.01` → `0.05`, eliminating detached ~1.6% corner shards on both sides of generated models.
 - [x] **Fixed pixelated/faceted shading on rigged FBX models (`2ec46ec`, `4f0be78`):** Removed forced fake-index `computeTangents()` on non-indexed rigged meshes and added `smoothSplitVertexNormals(geom)` to compute smooth area-weighted normals across welded 3D positions (without altering vertex order, UVs, bones, or skin weights). Verified on Hero-quality medieval knight + Mia rig (`36/36` tests passing).
 
+### Completed (2026-12-28 – Evening Release & UniRig Pass: v1.0.0 → v1.0.3)
+- [x] **Windows Installer & GitHub Releases Auto-Update (`0d05009`, `61b318e`):** Configured `electron-updater` targeting `havardhogden-cmd/PromtRig3D` with `.github/workflows/release.yml` building NSIS + Portable Windows installers on `v*` tags and auto-publishing directly as `Latest` (`"releaseType": "release"`).
+- [x] **In-App Uninstall App Button (`abee91a`):** Added **«Avinstaller app»** in `SettingsModal.tsx` wired to `app:uninstallSelf` IPC launching `Uninstall PromptRig3D.exe`.
+- [x] **`v1.0.1` – First-Boot UniRig Environment Setup (`f61e22b`):** Enabled `COMFY_ENV_AUTO_INSTALL=1` during `ComfyUI-UniRig` install and first ComfyUI startup until `MIAAutoRig` loads (`.prig_unirig_env_ready` marker).
+- [x] **`v1.0.2` – Copyable, Clean ComfyUI Logs (`6cc5435`):** Added **«Kopier logg»** button, `select-text`, ANSI escape stripping, 200-line history in `SettingsModal.tsx`, and `"releaseType": "release"` in `package.json`.
+- [x] **`v1.0.3` – Permanent UniRig Teardown Recovery & Splash Update Banner (`887161f`):** Added `patchComfyEnvMetadataIfNeeded()` in `electron/local3DEngineManager.ts` to recover all 16 `ComfyUI-UniRig`/`MIA` nodes when `bpy`/`torch` hits teardown crash `0xC0000005` after `pickle.dump` (live-verified recovering `16/16` nodes), plus a live auto-update status/progress banner on `StartupSplash.tsx` (`app:updateStatus` IPC + downloaded toast).
+
 ### Still Open / Next Steps
-- [ ] **Windows Installer + Auto-Update (`electron-updater` + GitHub Releases):** Package NSIS `.exe` installer via `npm run dist:win` and wire `electron-updater` so updates pushed to GitHub Releases auto-update both PCs.
+- [ ] **Verify `v1.0.3` auto-update & UniRig rigging on both PCs** (user + Lars) and confirm **«Kopier logg»** + `16/16` loaded MIA/UniRig nodes.
+- [ ] **Git-free custom-node install:** Replace `git clone` with GitHub `.zip` download for `ComfyUI-UniRig` so new users do not need Git for Windows.
 - [ ] **Eye-socket shadow polish in Step 1/2:** Lighter straight-on front lighting prompts / optional check to prevent dark eye cavities on realistic characters.
 - [ ] **Residual surface / back-side polish:** Connect saved Step 1 back view to `BakeTextureFromViews` (with matching `RenderMesh` camera rig) or evaluate true multi-view geometry (`pixal3d_multiview_int8_convrot.safetensors`).
 - [ ] **Rigged foot grounding & heel angle:** Investigate why rigged characters can stand slightly tilted on the heel / toes angled up above `Y = 0`.
@@ -213,4 +221,3 @@ Full 4-spors kodegjennomgang er ferdig. Følgende endringer er lagt inn i arbeid
 - [ ] **Step 3 – Auto-Retopo to Clean Quads:** Add optional 1-click retopology from high-poly triangle mesh to clean animation-ready quad edge-flow (e.g. `AutoRemesher` CLI / Blender `QuadriFlow` / `ReQuad`), plus normal-map bake from the raw high-poly mesh.
 - [ ] **Optional Multi-View Pixal3D:** Consider adding `pixal3d_multiview_int8_convrot.safetensors` (~5.3 GB) for 4-view reconstruction when higher back/side fidelity is needed.
 - [ ] **Binary `.FBX` Export with Rig & Animations:** Currently `.GLB` is the full-fidelity export format; add binary FBX export (e.g. via Blender/bpy bridge) if needed for legacy pipelines.
-- [ ] **Windows Release Build:** Run `npm run dist:win` to generate portable + NSIS `.exe` in `release/`.
