@@ -115,9 +115,9 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
             }`}
           />
 
-          {/* Spinning 3D cube */}
+          {/* Spinning 3D glass cube with PromptRig3D logo sitting inside at Z=0 */}
           <div
-            className="absolute w-36 h-36"
+            className="relative w-36 h-36 flex items-center justify-center"
             style={{
               transformStyle: 'preserve-3d',
               animation:
@@ -126,6 +126,27 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
                   : 'prig-cube-spin 9s linear infinite'
             }}
           >
+            {/* Logo centered inside the cube (counter-rotated? No — stays crisp at center Z=0!) */}
+            <div
+              className={`absolute w-20 h-20 rounded-2xl bg-slate-950/90 border shadow-2xl overflow-hidden flex items-center justify-center transition-colors duration-500 ${
+                phase === 'ready'
+                  ? 'border-emerald-400/70'
+                  : phase === 'error'
+                  ? 'border-amber-400/70'
+                  : 'border-sky-400/50'
+              }`}
+              style={{ transform: 'translateZ(0px)', backfaceVisibility: 'visible' }}
+            >
+              <img
+                src="./logo.png"
+                alt="PromptRig3D"
+                className="w-full h-full object-cover"
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none'
+                }}
+              />
+            </div>
+
             {[
               'translateZ(72px)',
               'rotateY(180deg) translateZ(72px)',
@@ -136,36 +157,16 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
             ].map((transform) => (
               <div
                 key={transform}
-                className={`absolute inset-0 rounded-lg border transition-colors duration-500 ${
+                className={`absolute inset-0 rounded-lg border transition-colors duration-500 pointer-events-none ${
                   phase === 'ready'
-                    ? 'border-emerald-400/55 bg-emerald-500/[0.06] shadow-[inset_0_0_24px_rgba(52,211,153,0.18)]'
+                    ? 'border-emerald-400/60 bg-emerald-500/[0.04] shadow-[inset_0_0_24px_rgba(52,211,153,0.16)]'
                     : phase === 'error'
-                    ? 'border-amber-400/50 bg-amber-500/[0.05] shadow-[inset_0_0_24px_rgba(251,191,36,0.14)]'
-                    : 'border-sky-400/50 bg-sky-500/[0.06] shadow-[inset_0_0_24px_rgba(56,189,248,0.16)]'
+                    ? 'border-amber-400/55 bg-amber-500/[0.04] shadow-[inset_0_0_24px_rgba(251,191,36,0.12)]'
+                    : 'border-sky-400/55 bg-sky-500/[0.04] shadow-[inset_0_0_24px_rgba(56,189,248,0.14)]'
                 }`}
                 style={{ transform, backfaceVisibility: 'visible' }}
               />
             ))}
-          </div>
-
-          {/* PromptRig3D logo centered in front */}
-          <div
-            className={`relative w-24 h-24 rounded-[18px] bg-slate-950/95 border shadow-2xl overflow-hidden flex items-center justify-center transition-colors duration-500 ${
-              phase === 'ready'
-                ? 'border-emerald-400/70'
-                : phase === 'error'
-                ? 'border-amber-400/70'
-                : 'border-sky-400/40'
-            }`}
-          >
-            <img
-              src="./logo.png"
-              alt="PromptRig3D"
-              className="w-full h-full object-cover"
-              onError={(e) => {
-                e.currentTarget.style.display = 'none'
-              }}
-            />
           </div>
         </div>
 
