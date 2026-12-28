@@ -492,25 +492,21 @@ export async function parseGlbArrayBufferToSceneNodes(
                   obj.geometry.setAttribute('uv1', obj.geometry.getAttribute('uv'))
                 }
               }
+              // Only compute tangents when the FBX mesh is genuinely indexed with shared vertices.
+              // On unwelded/non-indexed meshes (like MIA/UniRig outputs with ~3x vertices per tri),
+              // forcing computeTangents() with a fake sequential index creates flat per-triangle
+              // seams/blocky cracks when paired with a normalMap. Leaving tangent unset lets
+              // Three.js compute smooth screen-space derivatives (dFdx/dFdy) automatically.
               if (
                 activeNormalMap &&
                 obj.geometry &&
+                obj.geometry.index &&
                 !obj.geometry.getAttribute('tangent') &&
                 obj.geometry.getAttribute('uv') &&
                 obj.geometry.getAttribute('normal')
               ) {
                 try {
-                  if (!obj.geometry.index) {
-                    const vertCount = obj.geometry.getAttribute('position')?.count ?? 0
-                    if (vertCount >= 3) {
-                      const seq = new Uint32Array(vertCount)
-                      for (let idx = 0; idx < vertCount; idx++) seq[idx] = idx
-                      obj.geometry.setIndex(new THREE.BufferAttribute(seq, 1))
-                    }
-                  }
-                  if (obj.geometry.index) {
-                    obj.geometry.computeTangents()
-                  }
+                  obj.geometry.computeTangents()
                 } catch {
                   // Ignore if geometry topology prevents tangent generation
                 }
