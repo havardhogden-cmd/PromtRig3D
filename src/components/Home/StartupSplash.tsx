@@ -95,10 +95,18 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
       />
 
       <div className="relative flex flex-col items-center gap-6 w-full max-w-md px-8 py-9 rounded-3xl bg-slate-900/55 border border-slate-700/50 backdrop-blur-xl shadow-[0_25px_80px_rgba(0,0,0,0.65)]">
-        {/* Logo with rotating conic ring & soft pulse */}
-        <div className="relative flex items-center justify-center">
+        <style>{`
+          @keyframes prig-cube-spin {
+            0% { transform: rotateX(-24deg) rotateY(0deg); }
+            50% { transform: rotateX(24deg) rotateY(180deg); }
+            100% { transform: rotateX(-24deg) rotateY(360deg); }
+          }
+        `}</style>
+
+        {/* Logo with rotating 3D wireframe/glass cube behind it */}
+        <div className="relative flex items-center justify-center w-44 h-44" style={{ perspective: '720px' }}>
           <div
-            className={`absolute -inset-4 rounded-[28px] blur-2xl transition-all duration-700 ${
+            className={`absolute inset-4 rounded-full blur-2xl transition-all duration-700 ${
               phase === 'ready'
                 ? 'bg-emerald-500/30 opacity-90'
                 : phase === 'error'
@@ -106,19 +114,50 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
                 : 'bg-sky-500/25 opacity-75 animate-pulse'
             }`}
           />
+
+          {/* Spinning 3D cube */}
           <div
-            className="absolute -inset-1.5 rounded-[22px] opacity-80"
+            className="absolute w-36 h-36"
             style={{
-              background:
-                phase === 'ready'
-                  ? 'linear-gradient(135deg, #34d399, #38bdf8)'
-                  : phase === 'error'
-                  ? 'linear-gradient(135deg, #fbbf24, #f97316)'
-                  : 'conic-gradient(from 0deg, rgba(56,189,248,0.1), #38bdf8, #818cf8, rgba(56,189,248,0.1))',
-              animation: phase === 'ready' || phase === 'error' ? undefined : 'spin 4s linear infinite'
+              transformStyle: 'preserve-3d',
+              animation:
+                phase === 'error'
+                  ? 'prig-cube-spin 18s linear infinite'
+                  : 'prig-cube-spin 9s linear infinite'
             }}
-          />
-          <div className="relative w-28 h-28 rounded-[18px] bg-slate-950 border border-slate-800 shadow-2xl overflow-hidden flex items-center justify-center">
+          >
+            {[
+              'translateZ(72px)',
+              'rotateY(180deg) translateZ(72px)',
+              'rotateY(90deg) translateZ(72px)',
+              'rotateY(-90deg) translateZ(72px)',
+              'rotateX(90deg) translateZ(72px)',
+              'rotateX(-90deg) translateZ(72px)'
+            ].map((transform) => (
+              <div
+                key={transform}
+                className={`absolute inset-0 rounded-lg border transition-colors duration-500 ${
+                  phase === 'ready'
+                    ? 'border-emerald-400/55 bg-emerald-500/[0.06] shadow-[inset_0_0_24px_rgba(52,211,153,0.18)]'
+                    : phase === 'error'
+                    ? 'border-amber-400/50 bg-amber-500/[0.05] shadow-[inset_0_0_24px_rgba(251,191,36,0.14)]'
+                    : 'border-sky-400/50 bg-sky-500/[0.06] shadow-[inset_0_0_24px_rgba(56,189,248,0.16)]'
+                }`}
+                style={{ transform, backfaceVisibility: 'visible' }}
+              />
+            ))}
+          </div>
+
+          {/* PromptRig3D logo centered in front */}
+          <div
+            className={`relative w-24 h-24 rounded-[18px] bg-slate-950/95 border shadow-2xl overflow-hidden flex items-center justify-center transition-colors duration-500 ${
+              phase === 'ready'
+                ? 'border-emerald-400/70'
+                : phase === 'error'
+                ? 'border-amber-400/70'
+                : 'border-sky-400/40'
+            }`}
+          >
             <img
               src="./logo.png"
               alt="PromptRig3D"
