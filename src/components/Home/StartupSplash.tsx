@@ -106,8 +106,11 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
       <div className="relative flex flex-col items-center gap-6 w-full max-w-md px-8 py-9 rounded-3xl bg-slate-900/55 border border-slate-700/50 backdrop-blur-xl shadow-[0_25px_80px_rgba(0,0,0,0.65)]">
         <style>{`
           @keyframes prig-cube-spin {
-            0% { transform: rotateX(-18deg) rotateY(0deg); }
-            100% { transform: rotateX(-18deg) rotateY(360deg); }
+            0%   { transform: rotateX(0deg) rotateY(0deg) rotateZ(0deg); }
+            25%  { transform: rotateX(90deg) rotateY(90deg) rotateZ(45deg); }
+            50%  { transform: rotateX(180deg) rotateY(180deg) rotateZ(90deg); }
+            75%  { transform: rotateX(270deg) rotateY(270deg) rotateZ(45deg); }
+            100% { transform: rotateX(360deg) rotateY(360deg) rotateZ(0deg); }
           }
         `}</style>
 
@@ -123,7 +126,27 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
             }`}
           />
 
-          {/* Spinning 3D glass cube with PromptRig3D logo sitting inside at Z=0 */}
+          {/* Static upright PromptRig3D logo centered inside the tumbling cube */}
+          <div
+            className={`absolute z-10 w-20 h-20 rounded-2xl bg-slate-950/90 border shadow-2xl overflow-hidden flex items-center justify-center transition-colors duration-500 ${
+              phase === 'ready'
+                ? 'border-emerald-400/70'
+                : phase === 'error'
+                ? 'border-amber-400/70'
+                : 'border-sky-400/50'
+            }`}
+          >
+            <img
+              src="./logo.png"
+              alt="PromptRig3D"
+              className="w-full h-full object-cover"
+              onError={(e) => {
+                e.currentTarget.style.display = 'none'
+              }}
+            />
+          </div>
+
+          {/* Amiga demoscene multi-axis tumbling 3D glass cube */}
           <div
             className="relative w-36 h-36 flex items-center justify-center"
             style={{
@@ -134,26 +157,6 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
                   : 'prig-cube-spin 9s linear infinite'
             }}
           >
-            {/* Logo centered inside the cube (counter-rotated? No — stays crisp at center Z=0!) */}
-            <div
-              className={`absolute w-20 h-20 rounded-2xl bg-slate-950/90 border shadow-2xl overflow-hidden flex items-center justify-center transition-colors duration-500 ${
-                phase === 'ready'
-                  ? 'border-emerald-400/70'
-                  : phase === 'error'
-                  ? 'border-amber-400/70'
-                  : 'border-sky-400/50'
-              }`}
-              style={{ transform: 'translateZ(0px)', backfaceVisibility: 'visible' }}
-            >
-              <img
-                src="./logo.png"
-                alt="PromptRig3D"
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none'
-                }}
-              />
-            </div>
 
             {[
               'translateZ(72px)',
@@ -282,16 +285,23 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
             )}
         </div>
 
-        {/* Skip / Continue button */}
-        <button
-          type="button"
-          onClick={onSkip}
-          className="px-4 py-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-800/90 border border-slate-700/70 text-[11px] text-slate-300 hover:text-white transition"
-        >
-          {phase === 'error'
-            ? t(lang, 'Continue to Studio', 'Fortsett til studio')
-            : t(lang, 'Skip and open Studio', 'Hopp over og åpne studio')}
-        </button>
+        {/* Skip / Continue button (hidden while an auto-update is downloading/restarting) */}
+        {!(
+          updateStatus &&
+          (updateStatus.state === 'available' ||
+            updateStatus.state === 'downloading' ||
+            updateStatus.state === 'downloaded')
+        ) && (
+          <button
+            type="button"
+            onClick={onSkip}
+            className="px-4 py-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-800/90 border border-slate-700/70 text-[11px] text-slate-300 hover:text-white transition"
+          >
+            {phase === 'error'
+              ? t(lang, 'Continue to Studio', 'Fortsett til studio')
+              : t(lang, 'Skip and open Studio', 'Hopp over og åpne studio')}
+          </button>
+        )}
       </div>
     </div>
   )

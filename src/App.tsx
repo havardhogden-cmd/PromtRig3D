@@ -40,6 +40,11 @@ export const App: React.FC = () => {
   const didAutoStartRef = useRef(false)
   const mountedRef = useRef(true)
 
+  const isUpdating =
+    updateStatus?.state === 'available' ||
+    updateStatus?.state === 'downloading' ||
+    updateStatus?.state === 'downloaded'
+
   useEffect(() => {
     const api = window.promptrig3d
     if (!api?.onUpdateStatus) return
@@ -50,8 +55,8 @@ export const App: React.FC = () => {
           .getState()
           .showToast(
             lang === 'no'
-              ? `Ny oppdatering${payload.version ? ` v${payload.version}` : ''} lastet ned! Start appen på nytt for å installere.`
-              : `New update${payload.version ? ` v${payload.version}` : ''} downloaded! Restart to install.`,
+              ? `Oppdatering${payload.version ? ` v${payload.version}` : ''} klar — starter på nytt automatisk…`
+              : `Update${payload.version ? ` v${payload.version}` : ''} ready — restarting automatically…`,
             'success'
           )
       }
@@ -331,7 +336,7 @@ export const App: React.FC = () => {
         <ProjectHub />
         <SettingsModal />
         <StartupSplash
-          visible={splashVisible}
+          visible={splashVisible || isUpdating}
           phase={splashPhase}
           detail={splashDetail}
           updateStatus={updateStatus}
@@ -367,7 +372,7 @@ export const App: React.FC = () => {
       <SettingsModal />
       <ExportModal />
       <StartupSplash
-        visible={splashVisible}
+        visible={splashVisible || isUpdating}
         phase={splashPhase}
         detail={splashDetail}
         updateStatus={updateStatus}
