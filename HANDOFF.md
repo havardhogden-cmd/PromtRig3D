@@ -4,11 +4,11 @@
 Paste this into a new chat to resume immediately:
 > `Les HANDOFF.md og ROADMAP.md så vi kan fortsette arbeidet med PromptRig3D.`
 
-## Current Status (2026-12-28)
-- **App Version:** `v1.0.3` (commit `887161f`, tag `v1.0.3` pushed to `origin`). GitHub Actions (`.github/workflows/release.yml`) builds and auto-publishes the Windows installer directly as **Latest**.
+## Current Status (2026-12-29)
+- **App Version:** `v1.0.6` (commit `1f3bcad`, tag `v1.0.6` pushed to `origin` and published as **Latest** on GitHub Releases). GitHub Actions (`.github/workflows/release.yml`) builds and auto-publishes the Windows NSIS + Portable installers with embedded app icon (`--config.win.signAndEditExecutable=true`).
 - **GitHub Repository:** `https://github.com/havardhogden-cmd/PromtRig3D.git` *(exact spelling: `PromtRig3D`, missing the second `p`)*.
 - **Build & Tests:** `npm run typecheck`, `npm test` (**36/36** passing across 7 files), and `npm run build` are all green.
-- **Live UniRig Verification:** `patchComfyEnvMetadataIfNeeded()` was verified live against the user's installed engine and recovered **16/16** nodes (`MIAAutoRig`, `MIALoadModel`, `UniRigAutoRig`, `UniRigPreviewRiggedMesh`, etc.) despite `comfy-env`'s teardown exit code `1`.
+- **Live Verification (Installed App):** Verified live on the user's installed Windows app: **v1.0.4 → v1.0.6** auto-update + automatic restart, embedded PromptRig3D desktop/app icon, Amiga 3-axis splash cube, **16/16** loaded UniRig/MIA nodes, and **end-to-end MIA character rigging**!
 
 ## Release & Git Workflow
 - **Commit Author Convention** *(no global git user configured)*:
@@ -36,15 +36,20 @@ Paste this into a new chat to resume immediately:
 
 ## Key Technical Gotchas Already Solved (Do Not Regress)
 - **`comfy-env 0.4.1` `0xC0000005` teardown crash discarding UniRig nodes:** `bpy`/`torch` crashes during process teardown *after* `pickle.dump` writes all 16 nodes. `patchComfyEnvMetadataIfNeeded()` in `electron/local3DEngineManager.ts` recovers and caches the valid payload automatically on startup and after pack install.
+- **`UniRigLoadMesh: Value not in list` rejecting newly uploaded `.glb` files:** Upstream `ComfyUI-UniRig/nodes/mesh_io.py` defines `file_path` as `io.Combo.Input(options=mesh_files)`, which `comfy-env` freezes at first-scan time to the 5 sample meshes. `patchUniRigLoadMeshIfNeeded()` in `electron/local3DEngineManager.ts` automatically patches it to `io.String.Input("file_path", default="")` (invalidating `comfy-env`'s mtime cache automatically) on startup and pack install.
+- **Per-user NSIS updates wiping AI models (`%LOCALAPPDATA%\Programs\PromptRig3D\local-3d-engine`):** `getDefaultLocal3DDir()` in `electron/local3DEngineManager.ts` now ALWAYS stores `local-3d-engine` in `%APPDATA%\promptrig3d\local-3d-engine` for packaged NSIS installs (and auto-migrates any legacy sibling folder), reserving sibling storage strictly for dev mode and true Portable `.exe` (`PORTABLE_EXECUTABLE_DIR`).
+- **Clean NSIS uninstall without touching user projects:** `build/installer.nsh` (`customUnInstall` guarded by `${ifNot} ${isUpdated}`) deletes `$APPDATA\promptrig3d` and `$LOCALAPPDATA\promptrig3d-updater` on genuine uninstall only, preserves models on updates, and never touches user project folders.
+- **Seamless Auto-Update + Auto-Restart:** `electron/main.ts` uses `autoUpdater.checkForUpdates()` + stops ComfyUI and calls `autoUpdater.quitAndInstall(true, true)` automatically after `update-downloaded`; `src/App.tsx` keeps `StartupSplash` visible while `isUpdating` is true.
+- **Embedded Windows App Icon on CI:** `.github/workflows/release.yml` passes `--config.win.signAndEditExecutable=true` (full `--config` flag required for PowerShell; `-c.` fails in PowerShell!) and `package.json` sets NSIS `installerIcon`/`uninstallerIcon`/`installerHeaderIcon` to `build/icon.ico` while keeping local `signAndEditExecutable: false`.
 - **Pixelated / disco-ball shading on rigged `MIA` FBX meshes:** `smoothSplitVertexNormals(geom)` in `src/utils/glbImporter.ts` recomputes area-weighted smooth normals across welded 3D positions without altering vertex order, UVs, bones, or skin weights. Never force fake-index `computeTangents()` on non-indexed FBX meshes.
 - **`0 tris` / invisible GLB after import:** `pushHistory()` must run atomically with committing `nodes` *before* `pruneExternalGeometries` in `src/store/useEditorStore.ts`.
 - **Rigged `.GLB` export crash (`isBone`):** Detach `SkeletonHelper` and viewport helpers before `SkeletonUtils.clone()` in `src/utils/exportUtils.ts` and reattach in `finally`.
 - **Floating side triangle shards:** `RemeshMesh` `drop_small_components` is raised to `0.05` in `src/utils/comfyUIClient.ts`.
 - **ANSI-clean Copyable Logs:** `SettingsModal.tsx` (`v1.0.2+`) includes **«Kopier logg»**, `select-text`, ANSI escape stripping, and 200-line history.
-- **Splash Auto-Update Banner:** `StartupSplash.tsx` (`v1.0.3+`) displays live update download progress (`app:updateStatus` IPC) for `v1.0.4+` updates.
+- **Amiga Demoscene Splash Screen & Auto-Update Banner:** `StartupSplash.tsx` (`v1.0.6+`) features a 3-axis (`X`/`Y`/`Z`) tumbling glass cube around a centered upright logo and holds open with live progress during auto-updates.
 
 ## Next Priorities for Next Session
-1. Confirm **`v1.0.3` auto-update + `UniRig`/`MIA` rigging** works on both the user's and Lars's PCs (and verify **«Kopier logg»** + 16/16 loaded nodes).
+1. Confirm **`v1.0.6` auto-update + persistent models + `UniRig`/`MIA` rigging** on colleague Lars's PC *(tip for Lars before updating from v1.0.3: move `C:\Users\lars\AppData\Local\Programs\PromptRig3D\local-3d-engine` to `C:\Users\lars\AppData\Roaming\promptrig3d\local-3d-engine` once so he skips re-downloading models; after v1.0.6 it will never happen again)*.
 2. Replace `git clone` with a **GitHub `.zip` download** for `ComfyUI-UniRig` so new users do not need Git for Windows.
 3. **3D Quality Polish:**
    - Rigged foot grounding & heel angle (`Y = 0`).

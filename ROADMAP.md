@@ -205,8 +205,19 @@ Full 4-spors kodegjennomgang er ferdig. Følgende endringer er lagt inn i arbeid
 - [x] **`v1.0.2` – Copyable, Clean ComfyUI Logs (`6cc5435`):** Added **«Kopier logg»** button, `select-text`, ANSI escape stripping, 200-line history in `SettingsModal.tsx`, and `"releaseType": "release"` in `package.json`.
 - [x] **`v1.0.3` – Permanent UniRig Teardown Recovery & Splash Update Banner (`887161f`):** Added `patchComfyEnvMetadataIfNeeded()` in `electron/local3DEngineManager.ts` to recover all 16 `ComfyUI-UniRig`/`MIA` nodes when `bpy`/`torch` hits teardown crash `0xC0000005` after `pickle.dump` (live-verified recovering `16/16` nodes), plus a live auto-update status/progress banner on `StartupSplash.tsx` (`app:updateStatus` IPC + downloaded toast).
 
+### Completed (2026-12-29 – v1.0.4 → v1.0.6: Live Rigging Fix, Persistent Models, Clean Uninstall, Auto-Restart & Icon)
+- [x] **`v1.0.4` – Automated `UniRigLoadMesh` Patch, Persistent NSIS Engine Storage & Clean Uninstall (`dedb98c`):**
+  - Added `patchUniRigLoadMeshIfNeeded()` in `electron/local3DEngineManager.ts` to automatically convert `ComfyUI-UniRig/nodes/mesh_io.py`'s `file_path` from static `io.Combo.Input` to `io.String.Input` (auto-invalidating `comfy-env`'s mtime cache), fixing `Value not in list` on freshly uploaded `.glb` files — verified live with successful MIA rigging on the installed app.
+  - Updated `getDefaultLocal3DDir()` so all packaged NSIS installs (including per-user `%LOCALAPPDATA%\Programs\PromptRig3D`) store `local-3d-engine` safely in `%APPDATA%\promptrig3d\local-3d-engine` (with automatic migration of legacy sibling folders), preventing updates from wiping downloaded models.
+  - Added `build/installer.nsh` (`customUnInstall` with `${ifNot} ${isUpdated}`) so genuine Windows uninstalls remove `$APPDATA\promptrig3d` (ComfyUI + AI models) and `$LOCALAPPDATA\promptrig3d-updater`, while updates preserve all models and user project folders are never touched.
+  - Wired automatic silent install & relaunch (`autoUpdater.quitAndInstall(true, true)` after `stopLocal3DEngine()`) in `electron/main.ts`.
+- [x] **`v1.0.5` → `v1.0.6` – Embedded Windows App Icon, Amiga 3D Splash Cube & Splash Hold During Updates (`b9911d5`, `ff1209d`, `22f36cb`, `1f3bcad`):**
+  - Enabled `--config.win.signAndEditExecutable=true` in `.github/workflows/release.yml` and configured NSIS `installerIcon`/`uninstallerIcon`/`installerHeaderIcon` in `package.json`, embedding `build/icon.ico` into `PromptRig3D.exe`, desktop shortcuts, Start menu, and installer.
+  - Upgraded `StartupSplash.tsx` with a 3-axis (`X`/`Y`/`Z`) Amiga demoscene tumbling glass cube around a centered upright logo.
+  - Updated `src/App.tsx` and `StartupSplash.tsx` to keep the splash screen open (and hide *Skip*) while an update is downloading/restarting, verified live on `v1.0.4` → `v1.0.6`.
+
 ### Still Open / Next Steps
-- [ ] **Verify `v1.0.3` auto-update & UniRig rigging on both PCs** (user + Lars) and confirm **«Kopier logg»** + `16/16` loaded MIA/UniRig nodes.
+- [ ] **Confirm `v1.0.6` auto-update & persistent models on Lars's PC** *(user's PC verified live for auto-update, auto-restart, desktop icon, Amiga cube, 16/16 nodes, and MIA rigging)*.
 - [ ] **Git-free custom-node install:** Replace `git clone` with GitHub `.zip` download for `ComfyUI-UniRig` so new users do not need Git for Windows.
 - [ ] **Eye-socket shadow polish in Step 1/2:** Lighter straight-on front lighting prompts / optional check to prevent dark eye cavities on realistic characters.
 - [ ] **Residual surface / back-side polish:** Connect saved Step 1 back view to `BakeTextureFromViews` (with matching `RenderMesh` camera rig) or evaluate true multi-view geometry (`pixal3d_multiview_int8_convrot.safetensors`).
