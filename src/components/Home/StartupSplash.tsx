@@ -254,8 +254,8 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
                     {updateStatus.state === 'downloaded'
                       ? t(
                           lang,
-                          `Update ${updateStatus.version ? `v${updateStatus.version}` : ''} ready — restart to apply!`,
-                          `Oppdatering ${updateStatus.version ? `v${updateStatus.version}` : ''} klar — start på nytt for å installere!`
+                          `Update ${updateStatus.version ? `v${updateStatus.version}` : ''} ready — installing & restarting automatically…`,
+                          `Oppdatering ${updateStatus.version ? `v${updateStatus.version}` : ''} klar — installerer og starter på nytt automatisk…`
                         )
                       : updateStatus.state === 'downloading'
                       ? t(

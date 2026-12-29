@@ -1,6 +1,6 @@
 {
   "name": "promptrig3d",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "PromptRig3D - AI-driven 3D modeling editor for game developers",
   "main": "dist-electron/main.cjs",
   "author": "PromptRig3D",
@@ -45,7 +45,8 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh"
     },
     "publish": {
       "provider": "github",

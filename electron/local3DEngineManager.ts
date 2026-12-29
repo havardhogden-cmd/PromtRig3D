@@ -376,27 +376,38 @@ function isDirectoryWritable(dirPath: string): boolean {
 export function getDefaultLocal3DDir(): { path: string; isPortableDir: boolean } {
   const userDataDir = path.join(app.getPath('userData'), 'local-3d-engine')
   const portableCandidate = getPortableLocal3DDir()
+  const isTruePortable = !app.isPackaged || Boolean(process.env.PORTABLE_EXECUTABLE_DIR)
 
-  // Preserve an existing sibling portable folder inside the program/app folder
-  if (fsSync.existsSync(portableCandidate)) {
-    return { path: portableCandidate, isPortableDir: true }
-  }
-
-  // Keep existing AppData install if already present (so we never strand installed weights)
-  if (
-    fsSync.existsSync(path.join(userDataDir, 'installed-packs.json')) ||
-    fsSync.existsSync(path.join(userDataDir, 'ComfyUI'))
-  ) {
+  // Only allow sibling local-3d-engine inside the program/app folder in dev mode or Portable .exe builds.
+  // NSIS-installed apps (both Program Files and %LOCALAPPDATA%\Programs\PromptRig3D) have their install
+  // directory wiped during auto-updates, so they MUST always store models in AppData\Roaming\promptrig3d.
+  if (isTruePortable) {
+    if (fsSync.existsSync(portableCandidate)) {
+      return { path: portableCandidate, isPortableDir: true }
+    }
+    if (
+      fsSync.existsSync(path.join(userDataDir, 'installed-packs.json')) ||
+      fsSync.existsSync(path.join(userDataDir, 'ComfyUI'))
+    ) {
+      return { path: userDataDir, isPortableDir: false }
+    }
+    const appBaseDir = path.dirname(portableCandidate)
+    if (isDirectoryWritable(appBaseDir)) {
+      return { path: portableCandidate, isPortableDir: true }
+    }
     return { path: userDataDir, isPortableDir: false }
   }
 
-  // Prefer storing ComfyUI + models right inside the program/app folder if writable!
-  const appBaseDir = path.dirname(portableCandidate)
-  const lowerBaseDir = appBaseDir.toLowerCase()
-  const inProgramFiles =
-    lowerBaseDir.includes('\\program files\\') || lowerBaseDir.includes('\\program files (x86)\\')
-  if (!inProgramFiles && isDirectoryWritable(appBaseDir)) {
-    return { path: portableCandidate, isPortableDir: true }
+  // Packaged NSIS install: if an older build previously placed local-3d-engine inside the install dir
+  // (e.g. %LOCALAPPDATA%\Programs\PromptRig3D\local-3d-engine) and AppData doesn't have one yet,
+  // migrate it automatically into userDataDir so future updates never wipe it.
+  if (fsSync.existsSync(portableCandidate) && !fsSync.existsSync(userDataDir)) {
+    try {
+      fsSync.mkdirSync(path.dirname(userDataDir), { recursive: true })
+      fsSync.renameSync(portableCandidate, userDataDir)
+    } catch {
+      // Fall through to userDataDir
+    }
   }
 
   return { path: userDataDir, isPortableDir: false }
@@ -765,6 +776,47 @@ export async function patchComfyEnvMetadataIfNeeded(rootDir: string): Promise<bo
   }
 }
 
+/**
+ * Patches ComfyUI-UniRig's nodes/mesh_io.py so UniRigLoadMesh.file_path is a
+ * free-form String input instead of a static Combo list. Because comfy-env
+ * caches node schemas at scan time, a Combo input freezes file_path to the
+ * sample meshes present on first launch and rejects freshly uploaded GLBs.
+ */
+export async function patchUniRigLoadMeshIfNeeded(rootDir: string): Promise<boolean> {
+  const meshIoPath = path.join(
+    rootDir,
+    'ComfyUI',
+    'custom_nodes',
+    'ComfyUI-UniRig',
+    'nodes',
+    'mesh_io.py'
+  )
+  try {
+    const content = await fs.readFile(meshIoPath, 'utf-8')
+    const hasCrlf = content.includes('\r\n')
+    const normalized = content.replace(/\r\n/g, '\n')
+    const comboPattern =
+      /io\.Combo\.Input\(\s*["']file_path["']\s*,\s*options\s*=\s*mesh_files\s*,[\s\S]*?\),/
+    if (!comboPattern.test(normalized)) return false
+
+    const replacement = [
+      'io.String.Input("file_path", default="",',
+      '                               tooltip="Mesh file to load relative to source_folder (accepts freshly uploaded files too)."),'
+    ].join('\n')
+
+    const updated = normalized.replace(comboPattern, replacement)
+    if (updated === normalized) return false
+    await fs.writeFile(meshIoPath, hasCrlf ? updated.replace(/\n/g, '\r\n') : updated, 'utf-8')
+    appendComfyLog(
+      'Patched ComfyUI-UniRig mesh_io.py so UniRigLoadMesh accepts freshly uploaded meshes.',
+      '[PromptRig3D] '
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function startLocal3DEngine(opts?: {
   comfyuiUrl?: string
 }): Promise<{ success: boolean; running: boolean; external?: boolean; error?: string }> {
@@ -813,6 +865,7 @@ export async function startLocal3DEngine(opts?: {
       managedByApp = true
 
       await patchComfyEnvMetadataIfNeeded(rootDir)
+      await patchUniRigLoadMeshIfNeeded(rootDir)
 
       const uniRigDir = path.join(rootDir, 'ComfyUI', 'custom_nodes', 'ComfyUI-UniRig')
       const uniRigReadyMarker = path.join(uniRigDir, '.prig_unirig_env_ready')
@@ -1542,6 +1595,7 @@ export async function installLocal3DPack(
       // Clear first-run marker so next ComfyUI launch verifies and finalizes comfy_env setup
       await fs.rm(path.join(targetDir, '.prig_unirig_env_ready'), { force: true }).catch(() => {})
       await patchComfyEnvMetadataIfNeeded(rootDir)
+      await patchUniRigLoadMeshIfNeeded(rootDir)
 
       if (pack.id === 'anim-hymotion') {
         const textEncoderPath = path.join(

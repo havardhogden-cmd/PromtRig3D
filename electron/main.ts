@@ -823,6 +823,14 @@ app.whenReady().then(async () => {
       })
       autoUpdater.on('update-downloaded', (info) => {
         sendUpdateStatus({ state: 'downloaded', version: info?.version })
+        // Automatically install silently and relaunch so the user never has to restart manually
+        setTimeout(() => {
+          void stopLocal3DEngine()
+            .catch(() => {})
+            .finally(() => {
+              autoUpdater.quitAndInstall(true, true)
+            })
+        }, 1500)
       })
       autoUpdater.on('update-not-available', () => {
         sendUpdateStatus({ state: 'none' })
@@ -831,7 +839,7 @@ app.whenReady().then(async () => {
         // Silent when offline or before a publish feed is configured
         sendUpdateStatus({ state: 'error' })
       })
-      void autoUpdater.checkForUpdatesAndNotify().catch(() => {
+      void autoUpdater.checkForUpdates().catch(() => {
         // Ignore update check failures on startup
       })
     } catch {
