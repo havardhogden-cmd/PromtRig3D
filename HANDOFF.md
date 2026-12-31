@@ -4,10 +4,10 @@
 Paste this into a new chat to resume immediately:
 > `Les HANDOFF.md og ROADMAP.md så vi kan fortsette arbeidet med PromptRig3D.`
 
-## Current Status (2026-12-29)
-- **App Version:** `v1.0.6` (commit `1f3bcad`, tag `v1.0.6` pushed to `origin` and published as **Latest** on GitHub Releases). GitHub Actions (`.github/workflows/release.yml`) builds and auto-publishes the Windows NSIS + Portable installers with embedded app icon (`--config.win.signAndEditExecutable=true`).
+## Current Status (2026-12-31)
+- **App Version:** `v1.0.7` (tag `v1.0.7` pushed to `origin` and auto-published as **Latest** on GitHub Releases). Includes the new **Game / Crowd (17-bone)** Unity Humanoid skeleton preset with extended arms/hand finger coverage, 1-click rig optimization, and upgraded live progress + completion summary UI across Steps 2–5.
 - **GitHub Repository:** `https://github.com/havardhogden-cmd/PromtRig3D.git` *(exact spelling: `PromtRig3D`, missing the second `p`)*.
-- **Build & Tests:** `npm run typecheck`, `npm test` (**36/36** passing across 7 files), and `npm run build` are all green.
+- **Build & Tests:** `npm run typecheck`, `npm test` (**39/39** passing across 8 files), and `npm run build` are all green.
 - **Live Verification (Installed App):** Verified live on the user's installed Windows app: **v1.0.4 → v1.0.6** auto-update + automatic restart, embedded PromptRig3D desktop/app icon, Amiga 3-axis splash cube, **16/16** loaded UniRig/MIA nodes, and **end-to-end MIA character rigging**!
 
 ## Release & Git Workflow

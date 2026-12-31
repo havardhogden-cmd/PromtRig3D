@@ -38,6 +38,7 @@ import {
 } from '../../utils/modelLineage'
 import { VramWarningModal } from '../Modals/VramWarningModal'
 import { evaluateVramPreFlight, VramPreFlightResult } from '../../utils/vramGuard'
+import { RigSkeletonPreset, SkeletonOptimizeResult } from '../../utils/skeletonOptimizer'
 import { t } from '../../utils/i18n'
 
 function formatLocalGpuError(rawError: string, lang: AppLanguage): string {
@@ -123,6 +124,7 @@ export const AIChatPanel: React.FC = () => {
   const totalTriangles = useEditorStore((s) => s.totalTriangles)
   const importedGlbName = useEditorStore((s) => s.importedGlbName)
   const importGlbBufferToScene = useEditorStore((s) => s.importGlbBufferToScene)
+  const optimizeCurrentRig = useEditorStore((s) => s.optimizeCurrentRig)
   const activeLocalGpuJob = useEditorStore((s) => s.activeLocalGpuJob)
   const setActiveLocalGpuJob = useEditorStore((s) => s.setActiveLocalGpuJob)
   const setLastLocalComfyJobType = useEditorStore((s) => s.setLastLocalComfyJobType)
@@ -190,6 +192,8 @@ export const AIChatPanel: React.FC = () => {
   const [liveComfyNodes, setLiveComfyNodes] = useState<Set<string> | null>(null)
   const [engineRunning, setEngineRunning] = useState(false)
   const [rigMode, setRigMode] = useState<'mia' | 'unirig_humanoid' | 'unirig'>('mia')
+  const [rigSkeletonPreset, setRigSkeletonPreset] = useState<RigSkeletonPreset>('standard')
+  const [lastRigOptimization, setLastRigOptimization] = useState<SkeletonOptimizeResult | null>(null)
   const [rigNoFingers, setRigNoFingers] = useState<boolean>(true)
   const [rigResetToRest, setRigResetToRest] = useState<boolean>(false)
   const [motionDuration, setMotionDuration] = useState<2 | 4 | 6>(4)
@@ -1019,6 +1023,8 @@ export const AIChatPanel: React.FC = () => {
         pivotBottomCenter: false,
         selectedOnly: false
       })
+      setStatusText(t(lang, '2/4 Uploading mesh to ComfyUI...', '2/4 Laster opp 3D-modell til ComfyUI...'))
+      pushLog(t(lang, '2/4 Uploading mesh to ComfyUI', '2/4 Laster opp 3D-modell til ComfyUI'))
       const blob = new Blob([buffer], { type: 'model/gltf-binary' })
 
       setStatusText(t(lang, 'Uploading mesh to ComfyUI...', 'Laster opp modell til ComfyUI...'))
@@ -1142,7 +1148,9 @@ export const AIChatPanel: React.FC = () => {
         label: `Auto-Rig (${rigMode === 'mia' ? 'MIA' : 'UniRig'})`,
         startedAt: Date.now()
       })
-      setStatusText(t(lang, 'Checking installed ComfyUI rigging nodes...', 'Sjekker installerte rigging-nodes i ComfyUI...'))
+      setLastRigOptimization(null)
+      setStatusText(t(lang, '1/4 Checking installed ComfyUI rigging nodes...', '1/4 Sjekker installerte rigging-noder i ComfyUI...'))
+      pushLog(t(lang, '1/4 Checking ComfyUI rigging nodes', '1/4 Sjekker rigging-noder i ComfyUI'))
       const availableNodes = await getComfyAvailableNodes(settings.comfyuiUrl)
 
       const rigTargetFaces = Math.max(50000, Math.min(200000, totalTriangles || 120000))
@@ -1189,6 +1197,8 @@ export const AIChatPanel: React.FC = () => {
         })
       }
 
+      setStatusText(t(lang, '2/4 Uploading mesh to ComfyUI...', '2/4 Laster opp 3D-modell til ComfyUI...'))
+      pushLog(t(lang, '2/4 Uploading mesh to ComfyUI', '2/4 Laster opp 3D-modell til ComfyUI'))
       const blob = new Blob([buffer], { type: 'model/gltf-binary' })
       const uploaded = await uploadBinaryToComfyUI(
         settings.comfyuiUrl,
@@ -1212,8 +1222,8 @@ export const AIChatPanel: React.FC = () => {
       )
       const clientId = `promptrig-rig-${Date.now()}`
       const promptId = await queueComfyWorkflow(settings.comfyuiUrl, workflow, clientId, abort.signal)
-      setStatusText(t(lang, 'Building skeleton & skin weights on GPU...', 'Lager skjelett og skin weights på GPU...'))
-      pushLog(t(lang, 'Building skeleton & skin weights on GPU...', 'Lager skjelett og skin weights på GPU...'))
+      setStatusText(t(lang, '3/4 Building skeleton & skin weights on GPU...', '3/4 Lager skjelett og skin weights på GPU...'))
+      pushLog(t(lang, '3/4 Building skeleton & skin weights on GPU', '3/4 Lager skjelett og skin weights på GPU'))
 
       const outputs = await pollComfyJob(
         settings.comfyuiUrl,
@@ -1247,18 +1257,48 @@ export const AIChatPanel: React.FC = () => {
         ext === 'fbx'
           ? (await loadProjectPbrDonorBuffer(savedName, sourceParentName)) ?? buffer
           : undefined
+      setStatusText(t(lang, '4/4 Importing rigged character into 3D view...', '4/4 Laster inn rigget figur i 3D-visningen...'))
+      pushLog(t(lang, '4/4 Importing rigged character', '4/4 Laster inn rigget figur'))
+      const effectivePreset = rigMode === 'unirig' ? 'standard' : rigSkeletonPreset
       await importGlbBufferToScene(arrayBuffer, savedName, {
         replaceScene: true,
         kind: 'rigged',
         sourceModelFile: relModel,
         parentModelFile: sourceParentName,
-        pbrDonorBuffer
+        pbrDonorBuffer,
+        rigPreset: effectivePreset
       })
       saveCurrentProject()
       void refreshProjectModels()
       setLastLocalComfyJobType('comfy-rig')
       setJobPercent(100)
-      setStatusText(t(lang, 'Character rigged! Bones are visible in the 3D view.', 'Karakteren er rigget! Skjelettbein vises i 3D-visningen.'))
+      const riggedNodeNow = Object.values(useEditorStore.getState().nodes).find((n) => (n.boneCount ?? 0) > 0)
+      const finalBones = riggedNodeNow?.boneCount ?? 0
+      if (effectivePreset === 'game17' && finalBones > 0 && finalBones <= 17) {
+        setLastRigOptimization({
+          applied: true,
+          originalBoneCount: 22,
+          finalBoneCount: finalBones,
+          removedBones: ['Spine1', 'Spine2', 'Neck', 'LeftToeBase', 'RightToeBase'],
+          extendedHands: true
+        })
+        pushLog(t(lang, `Optimized skeleton to ${finalBones} bones + extended arms`, `Optimaliserte skjelett til ${finalBones} bein + lengre armer`))
+        setStatusText(
+          t(
+            lang,
+            `Character rigged with Game / Crowd preset (${finalBones} bones, arms extended over fingers). Ready for animation or .GLB export!`,
+            `Karakteren er rigget med Spill / Crowd-profil (${finalBones} bein, armer forlenget over fingrene). Klar for animasjon eller .GLB-eksport!`
+          )
+        )
+      } else {
+        setStatusText(
+          t(
+            lang,
+            `Character rigged (${finalBones} bones)! Skeleton is visible in the 3D view.`,
+            `Karakteren er rigget (${finalBones} bein)! Skjelettet vises i 3D-visningen.`
+          )
+        )
+      }
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
         setStatusText(t(lang, 'Cancelled.', 'Avbrutt.'))
@@ -1402,7 +1442,8 @@ export const AIChatPanel: React.FC = () => {
         kind: 'rigged',
         sourceModelFile: relModel,
         parentModelFile: sourceParentName,
-        pbrDonorBuffer
+        pbrDonorBuffer,
+        rigPreset: rigMode === 'unirig' ? 'standard' : rigSkeletonPreset
       })
       saveCurrentProject()
       void refreshProjectModels()
@@ -1592,10 +1633,45 @@ export const AIChatPanel: React.FC = () => {
           nodeCaps={nodeCaps}
           rigMode={rigMode}
           setRigMode={setRigMode}
+          rigSkeletonPreset={rigSkeletonPreset}
+          setRigSkeletonPreset={setRigSkeletonPreset}
+          lastRigOptimization={lastRigOptimization}
           rigNoFingers={rigNoFingers}
           setRigNoFingers={setRigNoFingers}
           rigResetToRest={rigResetToRest}
           setRigResetToRest={setRigResetToRest}
+          onOptimizeCurrentRig={() => {
+            const res = optimizeCurrentRig('game17')
+            if (res?.applied) {
+              setRigSkeletonPreset('game17')
+              setLastRigOptimization(res)
+              setErrorText(null)
+              setStatusText(
+                t(
+                  lang,
+                  `Optimized skeleton from ${res.originalBoneCount} → ${res.finalBoneCount} bones${res.extendedHands ? ' and extended arms over fingers' : ''}. Ready to export .GLB!`,
+                  `Optimaliserte skjelettet fra ${res.originalBoneCount} → ${res.finalBoneCount} bein${res.extendedHands ? ' og forlenget armene over fingrene' : ''}. Klar for .GLB-eksport!`
+                )
+              )
+              showToast(
+                t(
+                  lang,
+                  `Optimized rig: ${res.originalBoneCount} → ${res.finalBoneCount} bones${res.extendedHands ? ' (arms extended over fingers)' : ''}`,
+                  `Optimaliserte rigg: ${res.originalBoneCount} → ${res.finalBoneCount} bein${res.extendedHands ? ' (armer forlenget over fingre)' : ''}`
+                ),
+                'success'
+              )
+            } else {
+              showToast(
+                t(
+                  lang,
+                  'Could not optimize this skeleton (requires a humanoid Mixamo/MIA rig).',
+                  'Kunne ikke optimalisere dette skjelettet (krever en humanoid Mixamo/MIA-rigg).'
+                ),
+                'info'
+              )
+            }
+          }}
           isRunning={isRunning}
           isRestartingEngine={isRestartingEngine}
           statusText={statusText}

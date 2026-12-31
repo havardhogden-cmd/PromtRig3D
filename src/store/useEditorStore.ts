@@ -31,11 +31,17 @@ import {
 import { executeBuilderCode, generateNodeId } from '../utils/builderRunner'
 import {
   getRiggedScene,
+  moveRiggedSceneKey,
   parseGlbArrayBufferToSceneNodes,
   pruneExternalGeometries,
   pruneRiggedScenes,
   registerRiggedScene
 } from '../utils/glbImporter'
+import {
+  optimizeHumanoidSkeleton,
+  RigSkeletonPreset,
+  SkeletonOptimizeResult
+} from '../utils/skeletonOptimizer'
 import { performCSGOperation } from '../utils/csgUtils'
 import { CONCEPT_2D_MODELS, Concept2DModelOption } from '../utils/imageConceptClient'
 import { computeObjectBoundingBox, getRegisteredObject } from '../utils/sceneRegistry'
@@ -332,10 +338,12 @@ export interface EditorState {
       sourceModelFile?: string
       parentModelFile?: string
       pbrDonorBuffer?: ArrayBuffer
+      rigPreset?: RigSkeletonPreset
       recordHistory?: boolean
       expectedProjectId?: string | null
     }
   ) => Promise<{ success: boolean; error?: string }>
+  optimizeCurrentRig: (preset: RigSkeletonPreset) => SkeletonOptimizeResult | null
   setPhase2Asset: (patch: {
     activeModelFile?: string | null
     glbRefs?: string[]
@@ -1056,7 +1064,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const { rootNode, childNodes } = await parseGlbArrayBufferToSceneNodes(
         arrayBuffer,
         name,
-        opts?.pbrDonorBuffer
+        opts?.pbrDonorBuffer,
+        opts?.rigPreset
       )
 
       const state = get()
@@ -1144,6 +1153,38 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         error: err instanceof Error ? err.message : String(err)
       }
     }
+  },
+
+  optimizeCurrentRig: (preset) => {
+    const state = get()
+    const rigNode = Object.values(state.nodes).find(
+      (n) => n.riggedSceneId && (n.boneCount ?? 0) > 0
+    )
+    if (!rigNode?.riggedSceneId) return null
+    const entry = getRiggedScene(rigNode.riggedSceneId)
+    if (!entry) return null
+
+    const result = optimizeHumanoidSkeleton(entry.scene, preset, entry.animations)
+    if (!result.applied) return result
+
+    const newRiggedId = `${rigNode.riggedSceneId.replace(/_opt\d+$/, '')}_opt${Date.now()}`
+    moveRiggedSceneKey(rigNode.riggedSceneId, newRiggedId, {
+      ...entry,
+      boneCount: result.finalBoneCount
+    })
+
+    set({
+      nodes: {
+        ...state.nodes,
+        [rigNode.id]: {
+          ...rigNode,
+          riggedSceneId: newRiggedId,
+          boneCount: result.finalBoneCount
+        }
+      },
+      hasUnsavedChanges: true
+    })
+    return result
   },
 
   applyAIBuilderResult: ({

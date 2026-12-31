@@ -5,6 +5,7 @@ import { MaterialProps, SceneNodeData } from '../types/scene'
 import { toPlainBufferGeometry } from './builderHelpers'
 import { extractMaterialProps, generateNodeId } from './builderRunner'
 import { createDefaultMaterial } from './defaultModel'
+import { optimizeHumanoidSkeleton, RigSkeletonPreset } from './skeletonOptimizer'
 
 const externalGeometryCache = new Map<string, THREE.BufferGeometry>()
 
@@ -174,6 +175,13 @@ export function registerRiggedScene(id: string, entry: RiggedSceneEntry): void {
 
 export function getRiggedScene(id?: string): RiggedSceneEntry | undefined {
   return id ? riggedSceneCache.get(id) : undefined
+}
+
+export function moveRiggedSceneKey(oldId: string, newId: string, updatedEntry: RiggedSceneEntry): void {
+  if (oldId !== newId) {
+    riggedSceneCache.delete(oldId)
+  }
+  riggedSceneCache.set(newId, updatedEntry)
 }
 
 export function pruneRiggedScenes(keepIds: Set<string>): number {
@@ -398,7 +406,8 @@ function extractGltfMaterial(
 export async function parseGlbArrayBufferToSceneNodes(
   arrayBuffer: ArrayBuffer,
   rootName = 'ComfyUI_Model',
-  pbrDonorBuffer?: ArrayBuffer
+  pbrDonorBuffer?: ArrayBuffer,
+  rigPreset: RigSkeletonPreset = 'standard'
 ): Promise<{ rootNode: SceneNodeData; childNodes: SceneNodeData[] }> {
   const headerBytes = new Uint8Array(arrayBuffer, 0, Math.min(20, arrayBuffer.byteLength))
   const headerText = new TextDecoder('ascii').decode(headerBytes)
@@ -647,6 +656,13 @@ export async function parseGlbArrayBufferToSceneNodes(
       if (donorSceneToDispose) {
         disposeObjectTree(donorSceneToDispose)
         donorSceneToDispose = null
+      }
+    }
+
+    if (rigPreset === 'game17') {
+      const opt = optimizeHumanoidSkeleton(wrapper, rigPreset, animations)
+      if (opt.applied) {
+        boneCount = opt.finalBoneCount
       }
     }
 

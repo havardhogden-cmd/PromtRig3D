@@ -233,10 +233,9 @@ export const Step5AnimPanel: React.FC<Step5AnimPanelProps> = (props) => {
         statusText={statusText}
         jobPercent={jobPercent}
         activityLog={activityLog}
+        errorText={errorText}
         onCancel={onCancel}
       />
-
-      {!isRunning && statusText && !errorText && <p className="text-[10px] text-emerald-300">{statusText}</p>}
       {errorText && (
         <div className="rounded bg-rose-950/60 border border-rose-800/70 px-2.5 py-2 space-y-2 text-[10px] text-rose-200">
           <p className="whitespace-pre-wrap leading-relaxed">{errorText}</p>

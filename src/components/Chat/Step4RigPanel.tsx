@@ -1,7 +1,8 @@
 import React from 'react'
-import { Bone, Download, ExternalLink, Loader2, RefreshCw, Upload } from 'lucide-react'
+import { Bone, CheckCircle2, Download, ExternalLink, Loader2, RefreshCw, Upload } from 'lucide-react'
 import { AppLanguage } from '../../types/scene'
 import { ComfyNodeCapabilities } from '../../utils/comfyUIClient'
+import { normalizeBoneName, RigSkeletonPreset, SkeletonOptimizeResult } from '../../utils/skeletonOptimizer'
 import { StepGuideCard } from '../Toolbar/StepGuideCard'
 import { SavedModelsList } from './SavedModelsList'
 import { ActivityLogEntry, JobProgressLog } from './JobProgressLog'
@@ -15,10 +16,14 @@ interface Step4RigPanelProps {
   nodeCaps: ComfyNodeCapabilities
   rigMode: 'mia' | 'unirig_humanoid' | 'unirig'
   setRigMode: (m: 'mia' | 'unirig_humanoid' | 'unirig') => void
+  rigSkeletonPreset: RigSkeletonPreset
+  setRigSkeletonPreset: (p: RigSkeletonPreset) => void
+  lastRigOptimization: SkeletonOptimizeResult | null
   rigNoFingers: boolean
   setRigNoFingers: (v: boolean) => void
   rigResetToRest: boolean
   setRigResetToRest: (v: boolean) => void
+  onOptimizeCurrentRig: () => void
   isRunning: boolean
   isRestartingEngine: boolean
   statusText: string
@@ -48,10 +53,14 @@ export const Step4RigPanel: React.FC<Step4RigPanelProps> = (props) => {
     nodeCaps,
     rigMode,
     setRigMode,
+    rigSkeletonPreset,
+    setRigSkeletonPreset,
+    lastRigOptimization,
     rigNoFingers,
     setRigNoFingers,
     rigResetToRest,
     setRigResetToRest,
+    onOptimizeCurrentRig,
     isRunning,
     isRestartingEngine,
     statusText,
@@ -186,6 +195,48 @@ export const Step4RigPanel: React.FC<Step4RigPanelProps> = (props) => {
           </button>
         </div>
 
+        {rigMode !== 'unirig' && (
+          <div className="space-y-1">
+            <div className="text-[10px] font-medium text-slate-300">
+              {t(lang, 'Skeleton Preset', 'Skjelett-profil')}
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                onClick={() => setRigSkeletonPreset('standard')}
+                className={`p-1.5 rounded text-left border transition ${
+                  rigSkeletonPreset === 'standard'
+                    ? 'bg-sky-600/25 border-sky-500 text-sky-100'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="text-[9px] font-semibold">
+                  {t(lang, 'Standard (22 bones)', 'Standard (22 bein)')}
+                </div>
+                <div className="text-[8px] opacity-80">
+                  {t(lang, 'Full Mixamo torso & toes', 'Full Mixamo-rygg & tær')}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRigSkeletonPreset('game17')}
+                className={`p-1.5 rounded text-left border transition ${
+                  rigSkeletonPreset === 'game17'
+                    ? 'bg-emerald-600/25 border-emerald-400 text-emerald-100'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="text-[9px] font-semibold">
+                  {t(lang, 'Game / Crowd (17 bones)', 'Spill / Crowd (17 bein)')}
+                </div>
+                <div className="text-[8px] opacity-80">
+                  {t(lang, 'Fewer spine bones · Longer arms', 'Færre ryggbein · Lengre armer')}
+                </div>
+              </button>
+            </div>
+          </div>
+        )}
+
         {rigMode === 'mia' ? (
           <>
             <label className="flex items-center gap-2 text-[10px] text-slate-300 cursor-pointer">
@@ -244,6 +295,55 @@ export const Step4RigPanel: React.FC<Step4RigPanelProps> = (props) => {
             ? t(lang, 'Nodes missing in ComfyUI — Restart above', 'Mangler noder i ComfyUI — Start på nytt over')
             : t(lang, 'Install UniRig Pack in Settings', 'Installer UniRig-pakke i Innstillinger')}
         </button>
+
+        {boneCount > 17 && (
+          <button
+            type="button"
+            disabled={isRunning}
+            onClick={onOptimizeCurrentRig}
+            className="w-full py-1.5 px-2.5 rounded bg-emerald-950/70 hover:bg-emerald-900/80 border border-emerald-600/60 text-emerald-100 text-[10px] font-semibold flex items-center justify-center gap-1.5 transition"
+          >
+            <Bone className="w-3 h-3 text-emerald-400" />
+            {t(
+              lang,
+              `Optimize current rig (${boneCount} → 17 bones + longer arms)`,
+              `Optimaliser nåværende rigg (${boneCount} → 17 bein + lengre armer)`
+            )}
+          </button>
+        )}
+
+        {lastRigOptimization?.applied && boneCount > 0 && boneCount <= 17 && (
+          <div className="rounded-lg bg-emerald-950/45 border border-emerald-700/60 p-2.5 space-y-1 text-[10px] text-emerald-100">
+            <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>
+                {t(
+                  lang,
+                  `Game / Crowd Rig ready (${lastRigOptimization.originalBoneCount} → ${lastRigOptimization.finalBoneCount} bones)`,
+                  `Spill / Crowd-rigg klar (${lastRigOptimization.originalBoneCount} → ${lastRigOptimization.finalBoneCount} bein)`
+                )}
+              </span>
+            </div>
+            {lastRigOptimization.removedBones.length > 0 && (
+              <p className="text-[9px] text-emerald-200/85 leading-snug">
+                {t(lang, 'Merged & removed:', 'Slått sammen og fjernet:')}{' '}
+                <span className="font-mono">
+                  {lastRigOptimization.removedBones.map(normalizeBoneName).join(', ')}
+                </span>
+              </p>
+            )}
+            {lastRigOptimization.extendedHands && (
+              <p className="text-[9px] text-emerald-200/85 leading-snug">
+                ✓{' '}
+                {t(
+                  lang,
+                  'Arms/hands extended to cover finger vertices cleanly (Unity Humanoid compatible).',
+                  'Armer/hender forlenget over finger-vertexene (Unity Humanoid-kompatibel).'
+                )}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="rounded-lg border border-emerald-900/50 bg-emerald-950/15 p-3 space-y-2">
@@ -291,10 +391,9 @@ export const Step4RigPanel: React.FC<Step4RigPanelProps> = (props) => {
         statusText={statusText}
         jobPercent={jobPercent}
         activityLog={activityLog}
+        errorText={errorText}
         onCancel={onCancel}
       />
-
-      {!isRunning && statusText && !errorText && <p className="text-[10px] text-emerald-300">{statusText}</p>}
       {errorText && (
         <div className="rounded bg-rose-950/60 border border-rose-800/70 px-2.5 py-2 space-y-2 text-[10px] text-rose-200">
           <p className="whitespace-pre-wrap leading-relaxed">{errorText}</p>
