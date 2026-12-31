@@ -216,8 +216,18 @@ Full 4-spors kodegjennomgang er ferdig. Følgende endringer er lagt inn i arbeid
   - Upgraded `StartupSplash.tsx` with a 3-axis (`X`/`Y`/`Z`) Amiga demoscene tumbling glass cube around a centered upright logo.
   - Updated `src/App.tsx` and `StartupSplash.tsx` to keep the splash screen open (and hide *Skip*) while an update is downloading/restarting, verified live on `v1.0.4` → `v1.0.6`.
 
+### Completed (2026-12-31 – v1.0.7: 17-Bone Game/Crowd Rig Preset, Finger Arm Extension & Live Progress/Completion UI)
+- [x] **`v1.0.7` – Game / Crowd 17-Bone Humanoid Rig & Finger Coverage (`487fa67`):**
+  - Added `src/utils/skeletonOptimizer.ts` (`optimizeHumanoidSkeleton`, `RigSkeletonPreset = 'standard' | 'game17'`) with unit tests (`src/utils/__tests__/skeletonOptimizer.test.ts`, **39/39** passing across 8 files).
+  - Reduces 22-bone (or 52-bone) Mixamo/MIA humanoid rigs to **17 Unity Humanoid-compatible bones** (`Hips`, `Spine`, `Head`, `Left/RightShoulder`, `Left/RightArm`, `Left/RightForeArm`, `Left/RightHand`, `Left/RightUpLeg`, `Left/RightLeg`, `Left/RightFoot`) by merging `Spine1`, `Spine2`, `Neck`, `LeftToeBase`, `RightToeBase`, and any finger weights into their kept ancestors while preserving rest-pose `boneInverses`.
+  - Extends `LeftHand` / `RightHand` outward into the palm/finger region and enforces clean hand weights on finger vertices beyond the wrist (directly addressing Lars's enemy crowd performance & finger coverage feedback).
+  - Wired **Standard (22 bones)** vs. **Game / Crowd (17 bones)** selector + 1-click **Optimize current rig (22 → 17 bones + longer arms)** button into `Step4RigPanel.tsx`, `AIChatPanel.tsx`, `glbImporter.ts`, and `useEditorStore.ts`.
+- [x] **`v1.0.7` – Live Progress & Completion Summary UI (`487fa67`):**
+  - Upgraded `src/components/Chat/JobProgressLog.tsx` across Steps 2–5 with a live elapsed timer, non-truncated active step description, checkmarked step history (`✓` / `▸`), and a persistent emerald **Done / Ferdig** completion card with duration and collapsible completed-steps log.
+  - Added a dedicated **Game / Crowd Rig ready (22 → 17 bones)** summary card in `Step4RigPanel.tsx` showing merged/removed bones and finger-arm extension confirmation, plus explicit `1/4` → `4/4` Auto-Rig progress logging.
+
 ### Still Open / Next Steps
-- [ ] **Confirm `v1.0.6` auto-update & persistent models on Lars's PC** *(user's PC verified live for auto-update, auto-restart, desktop icon, Amiga cube, 16/16 nodes, and MIA rigging)*.
+- [ ] **Confirm `v1.0.7` auto-update + 17-bone Game/Crowd rig & finger coverage on Lars's PC** *(note: if Lars is still on v1.0.3, move `C:\Users\lars\AppData\Local\Programs\PromptRig3D\local-3d-engine` to `C:\Users\lars\AppData\Roaming\promptrig3d\local-3d-engine` once before updating so he skips re-downloading models)*.
 - [ ] **Git-free custom-node install:** Replace `git clone` with GitHub `.zip` download for `ComfyUI-UniRig` so new users do not need Git for Windows.
 - [ ] **Eye-socket shadow polish in Step 1/2:** Lighter straight-on front lighting prompts / optional check to prevent dark eye cavities on realistic characters.
 - [ ] **Residual surface / back-side polish:** Connect saved Step 1 back view to `BakeTextureFromViews` (with matching `RenderMesh` camera rig) or evaluate true multi-view geometry (`pixal3d_multiview_int8_convrot.safetensors`).

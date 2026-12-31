@@ -5,10 +5,10 @@ Paste this into a new chat to resume immediately:
 > `Les HANDOFF.md og ROADMAP.md så vi kan fortsette arbeidet med PromptRig3D.`
 
 ## Current Status (2026-12-31)
-- **App Version:** `v1.0.7` (tag `v1.0.7` pushed to `origin` and auto-published as **Latest** on GitHub Releases). Includes the new **Game / Crowd (17-bone)** Unity Humanoid skeleton preset with extended arms/hand finger coverage, 1-click rig optimization, and upgraded live progress + completion summary UI across Steps 2–5.
+- **App Version:** `v1.0.7` (commit `487fa67`, tag `v1.0.7` pushed to `origin` for GitHub Actions auto-build & **Latest** release). Includes the **Game / Crowd (17-bone)** Unity Humanoid skeleton preset with extended arms/hand finger coverage, 1-click rig optimization, and upgraded live progress + completion summary UI across Steps 2–5.
 - **GitHub Repository:** `https://github.com/havardhogden-cmd/PromtRig3D.git` *(exact spelling: `PromtRig3D`, missing the second `p`)*.
 - **Build & Tests:** `npm run typecheck`, `npm test` (**39/39** passing across 8 files), and `npm run build` are all green.
-- **Live Verification (Installed App):** Verified live on the user's installed Windows app: **v1.0.4 → v1.0.6** auto-update + automatic restart, embedded PromptRig3D desktop/app icon, Amiga 3-axis splash cube, **16/16** loaded UniRig/MIA nodes, and **end-to-end MIA character rigging**!
+- **Live Verification:** Verified locally in Electron (`npx electron .`): 17-bone Game/Crowd rig preset, 1-click rig optimization, and upgraded live/completed progress UI. Installed Windows app previously verified live on `v1.0.4 → v1.0.6` auto-update, auto-restart, embedded icon, Amiga splash cube, 16/16 UniRig/MIA nodes, and end-to-end MIA rigging.
 
 ## Release & Git Workflow
 - **Commit Author Convention** *(no global git user configured)*:
@@ -47,9 +47,10 @@ Paste this into a new chat to resume immediately:
 - **Floating side triangle shards:** `RemeshMesh` `drop_small_components` is raised to `0.05` in `src/utils/comfyUIClient.ts`.
 - **ANSI-clean Copyable Logs:** `SettingsModal.tsx` (`v1.0.2+`) includes **«Kopier logg»**, `select-text`, ANSI escape stripping, and 200-line history.
 - **Amiga Demoscene Splash Screen & Auto-Update Banner:** `StartupSplash.tsx` (`v1.0.6+`) features a 3-axis (`X`/`Y`/`Z`) tumbling glass cube around a centered upright logo and holds open with live progress during auto-updates.
+- **Game / Crowd 17-Bone Skeleton Optimizer (`v1.0.7+`):** `optimizeHumanoidSkeleton()` in `src/utils/skeletonOptimizer.ts` reduces 22-bone (or 52-bone) Mixamo/MIA rigs to 17 Unity Humanoid-compatible bones, merges weights into kept ancestors, extends `LeftHand`/`RightHand` over finger vertices, and recomputes `boneInverses` with zero rest-pose distortion. When optimizing an already-loaded rig in `useEditorStore.ts`, `moveRiggedSceneKey()` moves the cache entry to a fresh `riggedSceneId` without disposing the scene so `SceneNodeRenderer`'s `SkeletonHelper` rebuilds cleanly.
 
 ## Next Priorities for Next Session
-1. Confirm **`v1.0.6` auto-update + persistent models + `UniRig`/`MIA` rigging** on colleague Lars's PC *(tip for Lars before updating from v1.0.3: move `C:\Users\lars\AppData\Local\Programs\PromptRig3D\local-3d-engine` to `C:\Users\lars\AppData\Roaming\promptrig3d\local-3d-engine` once so he skips re-downloading models; after v1.0.6 it will never happen again)*.
+1. Confirm **`v1.0.7` auto-update + 17-bone Game/Crowd rig + extended finger coverage** on colleague Lars's PC *(tip for Lars if updating from v1.0.3: move `C:\Users\lars\AppData\Local\Programs\PromptRig3D\local-3d-engine` to `C:\Users\lars\AppData\Roaming\promptrig3d\local-3d-engine` once so he skips re-downloading models; after v1.0.6+ it will never happen again)*.
 2. Replace `git clone` with a **GitHub `.zip` download** for `ComfyUI-UniRig` so new users do not need Git for Windows.
 3. **3D Quality Polish:**
    - Rigged foot grounding & heel angle (`Y = 0`).
